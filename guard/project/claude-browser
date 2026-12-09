@@ -1,12 +1,12 @@
 #!/usr/bin/python3 -I
-import signal,socket,sys
-signal.signal(signal.SIGPIPE,signal.SIG_DFL)
-if len(sys.argv)!=2 or any(c in sys.argv[1] for c in "\n\r"):
-    sys.exit("Usage: claude-browser --locale | https://example.com/")
-with socket.create_connection(("127.0.0.1",18207),25) as sock:
-    sock.sendall(sys.argv[1].encode()+b"\n")
+import signal, socket, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+if len(sys.argv) != 2 or any(c in sys.argv[1] for c in "\n\r"):
+    sys.exit("Usage: claude-browser --locale | --webrtc | --probe | https://example.com/")
+with socket.create_connection(("127.0.0.1", 18207), 25) as sock:
+    sock.sendall(sys.argv[1].encode() + b"\n")
     with sock.makefile("rb") as stream:
-        status=stream.readline()
-        if status!=b"OK\n":
+        status = stream.readline()
+        if status != b"OK\n":
             sys.exit(status.decode().strip())
         sys.stdout.buffer.write(stream.read())

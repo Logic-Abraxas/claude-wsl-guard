@@ -24,6 +24,16 @@ async def bridge(reader, writer, *, host_side, snapshot=None, authorize=None, co
                 writer.write(json.dumps(evidence).encode()+b"\n")
                 await writer.drain()
                 return
+            geo_req = re.fullmatch(rb"GUARD IPGEO ([0-9]{1,3}(?:\.[0-9]{1,3}){3})\r\n\r\n", header)
+            if geo_req and snapshot:
+                import json, panel
+                try:
+                    info = await asyncio.to_thread(panel.ip_geo, geo_req[1].decode("ascii"))
+                except Exception:
+                    info = {}
+                writer.write(json.dumps(info).encode()+b"\n")
+                await writer.drain()
+                return
             match = re.fullmatch(rb"CONNECT ([a-zA-Z0-9.-]+):443 HTTP/1\.[01]", header.split(b"\r\n", 1)[0])
             if not match:
                 writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")

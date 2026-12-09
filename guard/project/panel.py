@@ -31,18 +31,46 @@ def geo(api):
     return None,"出口未知"
 
 _geo_cache={}
+_ip_geo_cache={}
+def ip_geo(ip):
+    import time
+    addr=ipaddress.IPv4Address(str(ip))
+    if not addr.is_global:
+        raise ValueError("non-global IP")
+    key=str(addr)
+    old=_ip_geo_cache.get(key)
+    if old and time.monotonic()-old[0]<300:
+        return old[1]
+    service="ipwho.is"
+    loc=json.loads(tunnel(destination(service.encode()),service,"/"+key))
+    cc=loc.get("country_code","")
+    if not loc.get("success") or loc.get("ip")!=key or not re.fullmatch("[A-Z]{2}",cc):
+        raise ValueError("unverified geography")
+    tz=(loc.get("timezone") or {}).get("id","")
+    ZoneInfo(tz)
+    info={
+        "ip":key,
+        "cc":cc,
+        "country":str(loc.get("country") or ""),
+        "region":str(loc.get("region") or ""),
+        "city":str(loc.get("city") or ""),
+        "tz":tz,
+        "isp":str((loc.get("connection") or {}).get("isp") or ""),
+    }
+    if len(_ip_geo_cache)>128: _ip_geo_cache.clear()
+    _ip_geo_cache[key]=(time.monotonic(),info)
+    return info
+
 def locate(ip,cc):
     import time
     key=(str(ip),cc)
     old=_geo_cache.get(key)
     if old and time.monotonic()-old[0]<300:
         return old[1]
-    service="ipwho.is"
-    loc=json.loads(tunnel(destination(service.encode()),service,"/"+str(ip)))
-    if not loc.get("success") or loc["ip"]!=str(ip) or cc!=loc.get("country_code") or not re.fullmatch("[A-Z]{2}",cc):
+    info=ip_geo(ip)
+    if cc!=info["cc"] or not re.fullmatch("[A-Z]{2}",cc):
         raise ValueError("unverified geography")
-    zone=loc["timezone"]["id"]
-    ZoneInfo(zone)
+    zone=info["tz"]
     lang=subprocess.check_output(["/usr/bin/node","-e","console.log(new Intl.Locale('und-'+process.argv[1]).maximize().language)",cc],text=True).strip()
     pair=valid((zone,lang+"-"+cc))
     if len(_geo_cache)>128: _geo_cache.clear()

@@ -1,28 +1,36 @@
 #!/usr/bin/python3 -I
-import json,socket,sys
-sys.path.insert(0,"/opt/guard")
-from gate import NAMES,PORT,empty,summary,short_status
-mode=sys.argv[1]
+import json, socket, sys
+sys.path.insert(0, "/opt/guard")
+from gate import NAMES, PORT, empty, summary, format_status_line, format_report
+
+mode = sys.argv[1]
+meta = {}
 try:
-    with socket.create_connection(("127.0.0.1",PORT),1) as sock:
+    with socket.create_connection(("127.0.0.1", PORT), 1) as sock:
         sock.settimeout(35)
-        sock.sendall(b"footer\n" if mode=="status" else b"check\n")
-        items=json.loads(sock.makefile("rb").readline(8192))
-        if mode=="status":
-            if items["compact"]:
+        sock.sendall(b"footer\n" if mode == "status" else b"check\n")
+        payload = json.loads(sock.makefile("rb").readline(16384))
+        if isinstance(payload, dict):
+            if mode == "status" and payload.get("compact"):
                 sys.exit(0)
-            items=items["items"]
-        if not isinstance(items,list) or len(items)!=len(NAMES) or not all(isinstance(i,str) for i in items):
+            items = payload.get("items")
+            meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        else:
+            items = payload
+        if not isinstance(items, list) or len(items) != len(NAMES) or not all(isinstance(i, str) for i in items):
             raise ValueError()
 except Exception:
-    items=empty("检测服务不可用")
-total=len(NAMES)
-n=sum(not reason for reason in items)
-if mode=="status":
-    state,color,count=short_status(items)
-    print(f"\033[{color}m{state} {count}\033[0m")
-elif n!=total:
-    print(summary(items),file=sys.stderr)
+    items = empty("检测服务不可用")
+    meta = {}
+
+total = len(NAMES)
+n = sum(not reason for reason in items)
+if mode == "status":
+    print(format_status_line(items, meta))
+elif mode == "report":
+    print(format_report(items, meta))
+    if n != total:
+        sys.exit(2)
+elif n != total:
+    print(summary(items), file=sys.stderr)
     sys.exit(2)
-elif mode=="report":
-    print(summary(items))

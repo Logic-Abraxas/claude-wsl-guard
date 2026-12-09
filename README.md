@@ -12,27 +12,29 @@
    * 沙箱内**仅有 `lo` 网卡、无默认路由、无公网网卡**，物理层面无法直连外网；按项目路径 SHA-256 分配独立 `private_home`，禁止 `--bare` 绕过安全钩子。
 2. **Seccomp 系统调用封锁**
    * 对 Claude CLI 子进程加载 `libseccomp` 策略：`socket()` 仅允许 `AF_INET`（直接封死 `AF_INET6`、`AF_UNIX`），限制 `socketpair()` 仅允许流式 IPC，禁用 `io_uring_setup`、`ptrace`、`process_vm_writev`、`pidfd_getfd`。
-3. **强制 IPv4-Only 与公网 UDP 阻断**
+3. **强制 IPv4-Only、公网 UDP 阻断与 WebRTC 防泄露**
    * 沙箱 netns 关闭 IPv6（`disable_ipv6=1`）+ Seccomp 拒绝 `AF_INET6` + 代理桥接仅解析 DNS `A` 记录并转发公网 IPv4 + 宿主机 `ip6tables-legacy` 兜底拦截。
-   * 沙箱内无公网路由且桥接仅支持 HTTP `CONNECT <domain>:443` TCP 隧道，彻底阻断公网 UDP（QUIC/HTTP3、NTP、WebRTC STUN 等）。
-4. **双层 DNS 防泄漏（强制加密 DoH）**
+   * 沙箱内无公网路由且桥接仅支持 HTTP `CONNECT <domain>:443` TCP 隧道，彻底阻断公网 UDP（NTP `123`、Cloudflare STUN `3478`、Google STUN `19302`、QUIC/HTTP3 等）。
+   * 无头 Chrome 显式启用 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 与 `--enforce-webrtc-ip-permission-check`，并在运行时用 JS `RTCPeerConnection` 实测断言零 `srflx` 公网 IP / 零非回环 ICE 候选泄露。
+4. **双层 DNS 防泄漏（强制加密 DoH + 递归出口归属地核验）**
    * 宿主机 `iptables-legacy` / `ip6tables-legacy` 拦截 `claudedns.slice` 全部 TCP/UDP 53 & 853 出站（仅放行 IPv4 `127.66.0.53:53`）。
    * 沙箱内覆盖 `/etc/resolv.conf`（指向 `127.66.0.53`）和 `/etc/nsswitch.conf`（`hosts: files dns`），并运行私有 DoH 解析器将所有 DNS 查询转为 `POST https://cloudflare-dns.com/dns-query` 经本地代理发出，完全绕过 WSL 默认 DNS。
+   * 运行时通过沙箱 `127.66.0.53:53` 向权威反射域名（`o-o.myaddr.l.google.com` TXT / `whoami.ds.akahelp.net` TXT）实测上游递归 DNS 出口 IP，并核验该 DNS 出口 IP 与代理出口 IP 归属地均为美国（`US`）。
 5. **代理桥接、SSRF 防护与故障自动断网（Fail-Closed）**
    * 沙箱流量仅经 `127.0.0.1:6960` → UNIX socket `/run/claude-bridge` → 宿主代理（自动探测优先级：Windows 实时系统代理 → `v2rayN 10808` → `Stashbox 6960` → 环境变量回环代理）。
    * 拒绝纯 IP、非 443 端口、本地域名、内网网段及云元数据地址（如 `169.254.169.254`）；上游代理故障时不会回退直连。
 6. **系统与浏览器时区、语言、出口 IP 三端统一**
    * `/etc/wsl.conf` 禁用 Windows 时区自动同步（`useWindowsTimezone=false`），`/etc/profile.d/claude-distro-locale.sh` 防止继承 Windows 终端中文环境。
    * 启动时自动通过代理探测出口 IP 归属与 IANA 时区，免密调用白名单脚本 `distro-region` 自动同步 Ubuntu 全局时区与 locale，并同步注入沙箱进程与受控无头 Chrome（`claude-browser`），通过 JS 实测 `Intl.DateTimeFormat().resolvedOptions().timeZone` 与 `navigator.language` 回读校验。
-7. **10 项实时合规检查与双层硬门禁**
+7. **12 项实时合规检查与双层硬门禁**
    * 通过只读挂载 `/etc/claude-code/managed-settings.json`：
-     * 状态栏每 4 秒刷新显示 `允许放行 10/10` / `不符合 x/10`；
-     * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前强制执行 10 项检查；
+     * 状态栏每 4 秒刷新显示实时状态（如 `允许放行 12/12 | US <出口IP> | DNS:US | WebRTC:0/0 | UDP:封锁`）；
+     * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前强制执行 12 项检查；
      * 沙箱代理层 `authorize()` 在转发至 `api.anthropic.com`（或 `ANTHROPIC_BASE_URL`）前二次校验，任意一项不通过直接返回 `403 Guard blocked`。
 
 ---
 
-## 10 项实时检查清单
+## 12 项实时检查清单
 
 | # | 检查项 | 验证内容 |
 |---|---|---|
@@ -40,12 +42,14 @@
 | 2 | **代理连接** | 经沙箱代理请求 `https://www.cloudflare.com/cdn-cgi/trace` 成功返回 IPv4 |
 | 3 | **DNS** | `127.66.0.53:53` DoH 解析成功、`/etc/resolv.conf` 正确、直连 53/853 被拒 |
 | 4 | **系统时区与语言** | 宿主、沙箱进程、`TZ`/`LC_CTYPE`、`/etc/localtime` 与出口归属完全一致 |
-| 5 | **浏览器时区与语言** | `claude-browser --locale` 实测 JS 时区与语言与出口目标一致 |
+| 5 | **浏览器时区与语言** | `claude-browser --probe` 实测 JS 时区与语言与出口目标一致 |
 | 6 | **宿主管理接口** | `/init`、`/run/WSL`、`docker.sock`、user bus 不可见，且拒绝内网与 `169.254.169.254` |
 | 7 | **代理故障断网** | 无效代理直接失败（curl rc=7）且宿主 `outage_check()` 验证不放行 |
-| 8 | **UDP** | 无公网路由且向 `1.1.1.1:123` 发 UDP 被内核拒绝 |
+| 8 | **UDP** | 无公网路由，且向公网 NTP (`1.1.1.1:123`) 及 STUN (`1.1.1.1:3478` / `74.125.250.129:19302`) 发 UDP 均被内核拒绝 |
 | 9 | **IPv6** | `/proc/net/if_inet6` 为空且连接 `2606:4700:4700::1111:443` 被拒 |
 | 10 | **美国出口一致性** | 宿主、沙箱终端 `curl`、沙箱 `claude-browser` 三者出口 IP 相同且国家码为 `US` |
+| 11 | **WebRTC防泄露** | Chrome 启用 `disable_non_proxied_udp` 策略，JS 实测 `RTCPeerConnection`（带 Google/Cloudflare 公网 STUN）断言 `srflx` 为空且无任何非回环 ICE 候选 |
+| 12 | **DNS出口归属地** | 通过沙箱 `127.66.0.53:53` 反射查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口 IP 与代理出口 IP 归属地均为 `US` |
 
 ---
 
@@ -148,7 +152,7 @@ export PATH="$HOME/.local/bin:$PATH"
 > sudo systemctl status claude-doh.service claude-dns-guard.service --no-pager
 > ```
 
-### 第四步：运行 10 项合规自检
+### 第四步：运行 12 项合规自检
 
 请先确保你的代理已开启且出口为**美国节点**，然后执行：
 
@@ -166,17 +170,23 @@ claude --session-check
 API 域名 <你的美国出口IP> (US，语言按地区推定)  America/New_York / en-US
 系统  America/New_York / en-US  [匹配]
 浏览器  America/New_York / en-US  [匹配]
-允许放行 10/10
+允许放行 12/12
+出口归属: <你的美国出口IP> (US · ... · ...)
+DNS 出口: <Cloudflare US 递归 DNS IP> (US · ... · Cloudflare, Inc.)
+UDP/WebRTC: 公网 UDP(NTP/STUN) 已阻断 · WebRTC ICE srflx=0, 非回环=0, 候选=0
+   1. 环境外出站: [PASS]
+  ...
+  12. DNS出口归属地: [PASS]
 ```
 
 ---
 
 ## AI Agent 辅助安装提示词
 
-如果你希望让终端里的 AI Agent（如 Codex CLI、Claude Code、Antigravity CLI、Cursor Agent 等）帮你自动完成环境检查、安装、配置与 10 项校验，直接复制下方整段提示词发给它即可：
+如果你希望让终端里的 AI Agent（如 Codex CLI、Claude Code、Antigravity CLI、Cursor Agent 等）帮你自动完成环境检查、安装、配置与 12 项校验，直接复制下方整段提示词发给它即可：
 
 ````markdown
-请帮我在当前 WSL2 Ubuntu 环境中部署并验证开源项目 `https://github.com/njuptlogic/claude-wsl-guard.git`（Claude Code CLI 守卫、隔离、区域对齐与 10 项合规门禁系统）。请严格按以下步骤执行，遇到需要 `sudo` 权限或重启 WSL 时明确告知我：
+请帮我在当前 WSL2 Ubuntu 环境中部署并验证开源项目 `https://github.com/njuptlogic/claude-wsl-guard.git`（Claude Code CLI 守卫、隔离、区域对齐与 12 项合规门禁系统，含 WebRTC 防泄露与 DNS 出口归属地检测）。请严格按以下步骤执行，遇到需要 `sudo` 权限或重启 WSL 时明确告知我：
 
 1. **环境预检（先查再装）**
    - 确认当前处于 WSL2 Ubuntu，并检查 `systemd` 是否为 PID 1（`[ -d /run/systemd/system ]`）以及 `/etc/wsl.conf` 中是否包含 `[boot] systemd=true` 和 `[time] useWindowsTimezone=false`。
@@ -199,7 +209,7 @@ API 域名 <你的美国出口IP> (US，语言按地区推定)  America/New_York
      - `claude --version`
      - `claude --session-check`
      - `readlink -f /etc/localtime && cat /etc/default/locale`
-   - 确认系统时区/语言、无头浏览器时区/语言与当前美国出口 IP 三端完全一致，且最终输出 **`允许放行 10/10`**。若有任何一项未通过，请结合失败原因帮我逐项定位并修复，直到达到 `10/10`。
+   - 确认系统时区/语言、无头浏览器时区/语言与当前美国出口 IP 三端完全一致，WebRTC ICE 零泄露，DNS 递归出口归属为 `US`，且最终输出 **`允许放行 12/12`**。若有任何一项未通过，请结合失败原因帮我逐项定位并修复，直到达到 `12/12`。
 ````
 
 ---

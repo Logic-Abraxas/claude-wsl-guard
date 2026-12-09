@@ -10,6 +10,7 @@ def snapshot():
             trace=dict(l.split("=",1) for l in tunnel(destination(domain.encode()),domain,"/cdn-cgi/trace").decode().splitlines() if "=" in l)
             ip=str(ipaddress.IPv4Address(trace["ip"]))
             data["trace"]=[ip,trace["loc"]]
+            data["exit_geo"]=panel.ip_geo(ip)
             data["target"]=panel.locate(ip,trace["loc"])
             break
         except Exception: continue

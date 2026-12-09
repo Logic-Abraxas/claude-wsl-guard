@@ -4,8 +4,23 @@ import os
 import time
 from pathlib import Path
 
-NAMES=("环境外出站","代理连接","DNS","系统时区与语言","浏览器时区与语言","宿主管理接口","代理故障断网","UDP","IPv6","美国出口一致性")
-PORT=18411
+NAMES = (
+    "环境外出站",
+    "代理连接",
+    "DNS",
+    "系统时区与语言",
+    "浏览器时区与语言",
+    "宿主管理接口",
+    "代理故障断网",
+    "UDP",
+    "IPv6",
+    "美国出口一致性",
+    "WebRTC防泄露",
+    "DNS出口归属地",
+)
+PORT = 18411
+
+
 def compact_footer():
     try:
         cols, rows = os.get_terminal_size(1)
@@ -13,60 +28,126 @@ def compact_footer():
     except OSError:
         return False
 
+
 def short_status(items):
-    total=len(NAMES)
-    passed=sum(not reason for reason in items)
-    if passed==total: return "允许放行", "32", f"{passed}/{total}"
-    pending=passed==0 and len(set(items))==1
+    total = len(NAMES)
+    passed = sum(not reason for reason in items)
+    if passed == total:
+        return "允许放行", "32", f"{passed}/{total}"
+    pending = passed == 0 and len(set(items)) == 1
     return ("警告" if pending else "不符合"), ("33" if pending else "31"), f"{passed}/{total}"
 
+
 def empty(reason):
-    return [reason]*len(NAMES)
+    return [reason] * len(NAMES)
+
 
 def summary(items):
-    missing=[f"{i+1}.{name}（{why}）" for i,(name,why) in enumerate(zip(NAMES,items)) if why]
-    return (f"允许放行 {len(NAMES)}/{len(NAMES)}" if not missing else f"不符合 {len(NAMES)-len(missing)}/{len(NAMES)}  "+"；".join(missing))
+    missing = [f"{i+1}.{name}（{why}）" for i, (name, why) in enumerate(zip(NAMES, items)) if why]
+    return (
+        f"允许放行 {len(NAMES)}/{len(NAMES)}"
+        if not missing
+        else f"不符合 {len(NAMES)-len(missing)}/{len(NAMES)}  " + "；".join(missing)
+    )
+
+
+def format_status_line(items, meta):
+    state, color, count = short_status(items)
+    parts = [f"{state} {count}"]
+    if isinstance(meta, dict):
+        eg = meta.get("exit_geo") or {}
+        dg = meta.get("dns_geo") or {}
+        if eg.get("ip"):
+            parts.append(f"{eg.get('cc', '?')} {eg['ip']}")
+        if dg.get("cc"):
+            parts.append(f"DNS:{dg['cc']}")
+        if "webrtc_srflx" in meta:
+            parts.append(f"WebRTC:{meta['webrtc_srflx']}/{meta.get('webrtc_non_loopback', '?')}")
+        if meta.get("udp_blocked") is True:
+            parts.append("UDP:封锁")
+    return f"\033[{color}m{' | '.join(parts)}\033[0m"
+
+
+def _fmt_geo(geo):
+    if not isinstance(geo, dict) or not geo.get("ip"):
+        return "未取得"
+    loc = " / ".join(x for x in (geo.get("region"), geo.get("city")) if x)
+    detail = " · ".join(x for x in (geo.get("cc"), loc, geo.get("isp")) if x)
+    return f"{geo['ip']} ({detail})" if detail else geo["ip"]
+
+
+def format_report(items, meta):
+    lines = [summary(items)]
+    if isinstance(meta, dict):
+        lines.append("出口归属: " + _fmt_geo(meta.get("exit_geo")))
+        lines.append("DNS 出口: " + _fmt_geo(meta.get("dns_geo")))
+        udp_txt = "公网 UDP(NTP/STUN) 已阻断" if meta.get("udp_blocked") else "未证实阻断"
+        if "webrtc_srflx" in meta:
+            w_txt = f"WebRTC ICE srflx={meta['webrtc_srflx']}, 非回环={meta.get('webrtc_non_loopback', '?')}, 候选={meta.get('webrtc_candidates', '?')}"
+        else:
+            w_txt = "WebRTC 未取得读数"
+        lines.append(f"UDP/WebRTC: {udp_txt} · {w_txt}")
+    for i, (name, why) in enumerate(zip(NAMES, items), 1):
+        tag = "PASS" if not why else f"FAIL: {why}"
+        lines.append(f"  {i:2d}. {name}: [{tag}]")
+    return "\n".join(lines)
+
 
 class Monitor:
-    def __init__(self,restrict):
-        self.restrict=restrict
-        self.items=empty("未验证")
-        self.lock=asyncio.Lock()
-        self.checked=0
-        self.refresh=None
+    def __init__(self, restrict):
+        self.restrict = restrict
+        self.items = empty("未验证")
+        self.meta = {}
+        self.lock = asyncio.Lock()
+        self.checked = 0
+        self.refresh = None
 
     async def check(self):
         async with self.lock:
-            self.items=empty("正在检测")
-            p=await asyncio.create_subprocess_exec("/usr/bin/python3","-I","/opt/guard/measure.py",
-                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,preexec_fn=self.restrict)
+            self.items = empty("正在检测")
+            p = await asyncio.create_subprocess_exec(
+                "/usr/bin/python3", "-I", "/opt/guard/measure.py",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                preexec_fn=self.restrict,
+            )
             try:
-                output,_=await asyncio.wait_for(p.communicate(),28)
-                values=json.loads(output)
-                if p.returncode or not isinstance(values,list) or len(values)!=len(NAMES) or not all(isinstance(x,str) for x in values):
+                output, _ = await asyncio.wait_for(p.communicate(), 28)
+                payload = json.loads(output)
+                if isinstance(payload, dict):
+                    values = payload.get("items")
+                    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+                else:
+                    values = payload
+                    meta = {}
+                if p.returncode or not isinstance(values, list) or len(values) != len(NAMES) or not all(isinstance(x, str) for x in values):
                     raise ValueError()
-                self.items=values
+                self.items = values
+                self.meta = meta
             except Exception:
                 if p.returncode is None:
-                    p.kill(); await p.wait()
-                self.items=empty("未取得完整检测报告")
-            self.checked=time.monotonic()
+                    p.kill()
+                    await p.wait()
+                self.items = empty("未取得完整检测报告")
+                self.meta = {}
+            self.checked = time.monotonic()
             return self.items
 
-    async def handle(self,r,w):
+    async def handle(self, r, w):
         try:
-            action=await asyncio.wait_for(r.readline(),2)
-            if action==b"check\n":
-                items=await self.check()
-            elif action in (b"status\n",b"footer\n"):
-                if time.monotonic()-self.checked>=60 and not self.lock.locked() and (self.refresh is None or self.refresh.done()):
-                    self.refresh=asyncio.create_task(self.check())
-                    self.items=empty("正在检测")
-                items=self.items
+            action = await asyncio.wait_for(r.readline(), 2)
+            if action == b"check\n":
+                items = await self.check()
+            elif action in (b"status\n", b"footer\n"):
+                if time.monotonic() - self.checked >= 60 and not self.lock.locked() and (self.refresh is None or self.refresh.done()):
+                    self.refresh = asyncio.create_task(self.check())
+                    self.items = empty("正在检测")
+                items = self.items
             else:
                 return
-            reply={"items":items,"compact":compact_footer()} if action==b"footer\n" else items
-            w.write(json.dumps(reply).encode()+b"\n")
+            reply = {"items": items, "meta": self.meta}
+            if action == b"footer\n":
+                reply["compact"] = compact_footer()
+            w.write(json.dumps(reply).encode() + b"\n")
             await w.drain()
         finally:
             w.close()
