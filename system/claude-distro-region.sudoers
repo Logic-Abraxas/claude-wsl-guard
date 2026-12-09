@@ -1,0 +1,3 @@
+# Installed to /etc/sudoers.d/claude-distro-region (mode 0440)
+# Allows the WSL user to run only the whitelisted timezone/locale sync helper without a password.
+__USER__ ALL=(root) NOPASSWD: /usr/local/lib/claude-dns-guard/project/distro-region

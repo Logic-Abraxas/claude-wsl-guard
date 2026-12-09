@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+base=/usr/local/lib/claude-dns-guard
+path=/user.slice/user-1000.slice/user@1000.service/claudedns.slice
+current=$(cut -d: -f3- /proc/self/cgroup)
+if [[ "$current" != "$path/"* ]] || ! cmp -s /run/claude-dns-guard/inode <(stat -c %i "/sys/fs/cgroup$path"); then
+  echo 'Claude DNS guard is unavailable; launch blocked.' >&2
+  exit 1
+fi
+exec /usr/bin/python3 -I "$base/project/outer.py" "$@"

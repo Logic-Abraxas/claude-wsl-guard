@@ -1,0 +1,5 @@
+[Unit]
+Description=Claude CLI DNS policy scope
+RefuseManualStop=yes
+
+[Slice]

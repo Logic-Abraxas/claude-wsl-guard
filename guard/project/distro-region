@@ -1,0 +1,24 @@
+#!/usr/bin/python3 -I
+import fcntl, json, os, re, subprocess, sys
+from pathlib import Path
+zone, language = json.loads(sys.stdin.buffer.readline(400))
+zones=Path("/usr/share/zoneinfo")
+if not isinstance(zone,str) or not (zone=="UTC" or re.fullmatch(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)+",zone)):
+    sys.exit(2)
+path=(zones/zone).resolve(strict=True)
+if zones not in path.parents or path.read_bytes()[:4]!=b"TZif":
+    sys.exit(2)
+if not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}",language):
+    sys.exit(2)
+name=language.replace("-","_")
+if not Path("/usr/share/i18n/locales",name).is_file(): sys.exit(2)
+env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C"}
+def run(*args):
+    return subprocess.check_output(args,env=env,text=True,timeout=60)
+with open("/run/claude-global-region.lock","w") as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    if name.lower()+".utf8" not in run("locale","-a").lower().splitlines():
+        run("localedef","-i",name,"-f","UTF-8",name+".UTF-8")
+    run("update-locale","LANG="+name+".UTF-8","LANGUAGE="+name+":"+name.split("_")[0])
+    run("timedatectl","set-timezone",zone)
+    if Path("/etc/localtime").resolve()!=path: sys.exit(1)

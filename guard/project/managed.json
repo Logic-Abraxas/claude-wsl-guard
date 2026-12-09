@@ -1,0 +1,21 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/opt/guard/gate-client status",
+    "refreshInterval": 4
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/guard/gate-client submit",
+            "timeout": 45,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

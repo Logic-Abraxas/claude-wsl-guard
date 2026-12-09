@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+path=user.slice/user-1000.slice/user@1000.service/claudedns.slice
+runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user start claudedns.slice
+# The chain is identified by a dedicated comment. Never flush existing rules.
+for tool in iptables-legacy ip6tables-legacy; do
+  for proto in udp tcp; do
+    for port in 53 853; do
+      rule=(-m cgroup --path "$path" -p "$proto" --dport "$port")
+      if [[ $tool == iptables-legacy && $port == 53 ]]; then
+        rule+=('!' -d 127.66.0.53/32)
+      fi
+      rule+=(-m comment --comment claude-dns-guard -j REJECT)
+      "$tool" -w -C OUTPUT "${rule[@]}" 2>/dev/null || "$tool" -w -I OUTPUT 1 "${rule[@]}"
+    done
+  done
+done
+stat -c %i "/sys/fs/cgroup/$path" > /run/claude-dns-guard/inode

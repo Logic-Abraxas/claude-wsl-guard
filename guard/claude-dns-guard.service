@@ -1,0 +1,12 @@
+[Unit]
+Description=Install DNS egress rules for Claude CLI scopes
+Requires=user@1000.service claude-doh.service
+After=user@1000.service claude-doh.service
+PartOf=user@1000.service
+[Service]
+Type=oneshot
+RuntimeDirectory=claude-dns-guard
+ExecStart=/usr/local/lib/claude-dns-guard/rules
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
