@@ -92,7 +92,7 @@ missing=()
 for bin in bwrap iptables-legacy ip6tables-legacy unshare python3 node curl whiptail localedef timedatectl ip; do
   command -v "$bin" >/dev/null 2>&1 || missing+=("$bin")
 done
-if ! ldconfig -p 2>/dev/null | grep -q 'libseccomp\.so\.2'; then
+if ! python3 -c 'import ctypes; ctypes.CDLL("libseccomp.so.2")' 2>/dev/null; then
   missing+=("libseccomp.so.2 (pkg: libseccomp2)")
 fi
 if [[ ${#missing[@]} -gt 0 ]]; then
