@@ -233,7 +233,8 @@ if (user, uid, gid, home, claude_bin) != ("ubuntu", "1000", "1000", "/home/ubunt
 PY
 
 chown -R root:root "$INSTALL_BASE"
-chmod 0644 "$INSTALL_BASE"/* "$INSTALL_BASE/project"/*
+find "$INSTALL_BASE" -type d -exec chmod 0755 {} +
+find "$INSTALL_BASE" -type f -exec chmod 0644 {} +
 chmod 0755 \
   "$INSTALL_BASE/entry" \
   "$INSTALL_BASE/launch" \
