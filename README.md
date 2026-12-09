@@ -125,7 +125,7 @@ claude-wsl-guard/
 ### 第二步：克隆并运行一键安装脚本
 
 ```bash
-git clone https://github.com/njuptlogic/claude-wsl-guard.git
+git clone https://github.com/Logic-Abraxas/claude-wsl-guard.git
 cd claude-wsl-guard
 sudo ./install.sh --install-deps
 ```
@@ -186,7 +186,7 @@ UDP/WebRTC: 公网 UDP(NTP/STUN) 已阻断 · WebRTC ICE srflx=0, 非回环=0, �
 如果你希望让终端里的 AI Agent（如 Codex CLI、Claude Code、Antigravity CLI、Cursor Agent 等）帮你自动完成环境检查、安装、配置与 12 项校验，直接复制下方整段提示词发给它即可：
 
 ````markdown
-请帮我在当前 WSL2 Ubuntu 环境中部署并验证开源项目 `https://github.com/njuptlogic/claude-wsl-guard.git`（Claude Code CLI 守卫、隔离、区域对齐与 12 项合规门禁系统，含 WebRTC 防泄露与 DNS 出口归属地检测）。请严格按以下步骤执行，遇到需要 `sudo` 权限或重启 WSL 时明确告知我：
+请帮我在当前 WSL2 Ubuntu 环境中部署并验证开源项目 `https://github.com/Logic-Abraxas/claude-wsl-guard.git`（Claude Code CLI 守卫、隔离、区域对齐与 12 项合规门禁系统，含 WebRTC 防泄露与 DNS 出口归属地检测）。请严格按以下步骤执行，遇到需要 `sudo` 权限或重启 WSL 时明确告知我：
 
 1. **环境预检（先查再装）**
    - 确认当前处于 WSL2 Ubuntu，并检查 `systemd` 是否为 PID 1（`[ -d /run/systemd/system ]`）以及 `/etc/wsl.conf` 中是否包含 `[boot] systemd=true` 和 `[time] useWindowsTimezone=false`。
@@ -195,7 +195,7 @@ UDP/WebRTC: 公网 UDP(NTP/STUN) 已阻断 · WebRTC ICE srflx=0, 非回环=0, �
    - 检查 `/opt/google/chrome/chrome` 是否存在；若不存在，通过代理下载官方 `google-chrome-stable_current_amd64.deb` 并安装。
 
 2. **拉取仓库并执行安装**
-   - 将 `https://github.com/njuptlogic/claude-wsl-guard.git` 克隆到本地合适目录（如 `~/claude-wsl-guard`；若已存在则 `git pull` 更新）。
+   - 将 `https://github.com/Logic-Abraxas/claude-wsl-guard.git` 克隆到本地合适目录（如 `~/claude-wsl-guard`；若已存在则 `git pull` 更新）。
    - 执行 `sudo ./install.sh --install-deps`（若真实 Claude 路径非默认位置，显式传 `--claude-bin <路径>`）。
    - 严禁清空我原有的 `iptables` / `ip6tables` 规则，严禁覆盖我的其他 WSL 配置或 Codex CLI 配置。
 
