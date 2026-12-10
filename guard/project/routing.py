@@ -241,7 +241,7 @@ def _v2rayn_state_locked(now):
 
     info["ok"] = not reasons
     info["reason"] = "；".join(reasons)
-    _V2RAYN_CACHE = (now + (30.0 if info["ok"] else 5.0), info)
+    _V2RAYN_CACHE = (now + (15.0 if info["ok"] else 3.0), info)
     return info
 
 

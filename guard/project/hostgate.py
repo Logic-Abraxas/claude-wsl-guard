@@ -3,7 +3,7 @@ from pathlib import Path
 import panel
 from routing import destination,tunnel,v2rayn_state
 def snapshot():
-    data={"system": panel.system_default(), "v2rayn": v2rayn_state(refresh=True)}
+    data={"system": panel.system_default(), "v2rayn": v2rayn_state(refresh=False)}
     for attempt in range(2):
         try:
             domain="www.cloudflare.com"

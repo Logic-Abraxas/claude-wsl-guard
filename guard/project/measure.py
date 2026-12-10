@@ -64,18 +64,18 @@ def trace(body):
     return (str(ipaddress.IPv4Address(m[1])), c[1])
 
 
-def browse():
-    probe = json.loads(cmd(["/opt/claude/claude-browser", "--probe"], limit=16))
-    loc = probe.get("locale")
-    webrtc = probe.get("webrtc")
-    report = None
+def browse_probe():
+    probe = json.loads(cmd(["/opt/claude/claude-browser", "--probe"], limit=14))
+    return probe.get("locale"), probe.get("webrtc")
+
+
+def browse_trace():
     for _ in range(2):
         try:
-            report = trace(cmd(["/opt/claude/claude-browser", url], limit=14))
-            break
+            return trace(cmd(["/opt/claude/claude-browser", url], limit=14))
         except Exception:
             pass
-    return loc, webrtc, report
+    return None
 
 
 def proxy_denies():
@@ -151,37 +151,39 @@ def _extract_global_ipv4(text):
 
 
 def dns_and_egress():
-    ok_local = False
+    dns_replied = False
+    dns_ip = None
     dns_geo = {}
-    for _ in range(2):
+    for domain, prefer_prefix in (("o-o.myaddr.l.google.com", None), ("whoami.ds.akahelp.net", "ns ")):
+        for _ in range(2):
+            try:
+                txts = _dns_txt_strings(_dns_udp(domain, 16))
+                dns_replied = True
+                ordered = ([t for t in txts if t.startswith(prefer_prefix)] + txts) if prefer_prefix else txts
+                for entry in ordered:
+                    candidate = _extract_global_ipv4(entry)
+                    if candidate:
+                        dns_ip = candidate
+                        break
+                if dns_ip:
+                    break
+            except Exception:
+                continue
+        if dns_ip:
+            break
+
+    if not dns_replied:
         try:
             _dns_udp("example.com", 1)
-            ok_local = (
-                "nameserver 127.66.0.53" in Path("/etc/resolv.conf").read_text()
-                and all(denied("1.1.1.1", p, u) for p, u in ((53, True), (53, False), (853, False)))
-            )
-            if ok_local:
-                break
+            dns_replied = True
         except Exception:
-            ok_local = False
+            dns_replied = False
 
-    dns_ip = None
-    for domain, prefer_prefix in (("o-o.myaddr.l.google.com", None), ("whoami.ds.akahelp.net", "ns ")):
-        try:
-            txts = _dns_txt_strings(_dns_udp(domain, 16))
-            if prefer_prefix:
-                ordered = [t for t in txts if t.startswith(prefer_prefix)] + txts
-            else:
-                ordered = txts
-            for entry in ordered:
-                candidate = _extract_global_ipv4(entry)
-                if candidate:
-                    dns_ip = candidate
-                    break
-            if dns_ip:
-                break
-        except Exception:
-            continue
+    ok_local = (
+        dns_replied
+        and "nameserver 127.66.0.53" in Path("/etc/resolv.conf").read_text()
+        and all(denied("1.1.1.1", p, u) for p, u in ((53, True), (53, False), (853, False)))
+    )
 
     if dns_ip:
         try:
@@ -191,7 +193,7 @@ def dns_and_egress():
     return ok_local, dns_geo
 
 
-def fail_closed():
+def fail_closed(direct_443_denied):
     # Exercise an unavailable proxy without stopping the user's proxy.
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
@@ -200,7 +202,7 @@ def fail_closed():
             ["curl", "-qfsS", "--noproxy", "", "--proxy", f"http://127.0.0.1:{p}", "--max-time", "2", url],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        return r.returncode == 7 and denied("1.1.1.1", 443) and no_route
+        return r.returncode == 7 and direct_443_denied and no_route
 
 
 def get(f, default):
@@ -219,10 +221,11 @@ def terminal_trace():
     return None
 
 
-with futures.ThreadPoolExecutor(max_workers=4) as pool:
+with futures.ThreadPoolExecutor(max_workers=5) as pool:
     h = pool.submit(host_status)
     t = pool.submit(terminal_trace)
-    b = None if FAST else pool.submit(browse)
+    bp = None if FAST else pool.submit(browse_probe)
+    bt_fut = None if FAST else pool.submit(browse_trace)
     ds = pool.submit(dns_and_egress)
 
     no_route = (
@@ -233,7 +236,8 @@ with futures.ThreadPoolExecutor(max_workers=4) as pool:
             else [l.split(":")[0].strip() for l in Path("/proc/net/dev").read_text().splitlines()[2:]]
         ) == {"lo"}
     )
-    record(1, lambda: no_route and denied("1.1.1.1", 443), "发现直连或非回环路由")
+    direct_443_denied = denied("1.1.1.1", 443)
+    record(1, lambda: no_route and direct_443_denied, "发现直连或非回环路由")
     record(
         6,
         lambda: all(not Path(p).exists() for p in ["/init", "/run/WSL", "/run/docker.sock", "/run/user/1000/bus"])
@@ -242,7 +246,7 @@ with futures.ThreadPoolExecutor(max_workers=4) as pool:
         and proxy_denies(),
         "宿主接口拒绝证据不足",
     )
-    local_offline = fail_closed()
+    local_offline = fail_closed(direct_443_denied)
     udp_ok = (
         no_route
         and denied("1.1.1.1", 123, True)
@@ -257,7 +261,8 @@ with futures.ThreadPoolExecutor(max_workers=4) as pool:
 
     host = get(h, {})
     terminal = get(t, None)
-    observed, webrtc, bt = (None, None, None) if FAST else get(b, (None, None, None))
+    observed, webrtc = (None, None) if FAST else get(bp, (None, None))
+    bt = None if FAST else get(bt_fut, None)
     dns_ok, dns_geo = get(ds, (False, {}))
     target = host.get("target")
     exit_geo = host.get("exit_geo") if isinstance(host.get("exit_geo"), dict) else {}

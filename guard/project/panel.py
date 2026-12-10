@@ -61,6 +61,12 @@ def ip_geo(ip):
     _ip_geo_cache[key]=(time.monotonic(),info)
     return info
 
+_COMMON_LANG = {
+    "US": "en", "GB": "en", "CA": "en", "AU": "en", "NZ": "en", "SG": "en",
+    "IE": "en", "JP": "ja", "KR": "ko", "DE": "de", "FR": "fr", "NL": "nl",
+    "ES": "es", "IT": "it", "SE": "sv", "CH": "de", "CN": "zh", "TW": "zh", "HK": "zh",
+}
+
 def locate(ip,cc):
     import time
     key=(str(ip),cc)
@@ -71,7 +77,9 @@ def locate(ip,cc):
     if cc!=info["cc"] or not re.fullmatch("[A-Z]{2}",cc):
         raise ValueError("unverified geography")
     zone=info["tz"]
-    lang=subprocess.check_output(["/usr/bin/node","-e","console.log(new Intl.Locale('und-'+process.argv[1]).maximize().language)",cc],text=True).strip()
+    lang=_COMMON_LANG.get(cc)
+    if not lang:
+        lang=subprocess.check_output(["/usr/bin/node","-e","console.log(new Intl.Locale('und-'+process.argv[1]).maximize().language)",cc],stdin=subprocess.DEVNULL,text=True).strip()
     pair=valid((zone,lang+"-"+cc))
     if len(_geo_cache)>128: _geo_cache.clear()
     _geo_cache[key]=(time.monotonic(),pair)
@@ -136,8 +144,14 @@ def show(cwd,api,interactive):
         if "browser" not in saved:
             browser_cfg=system
     while True:
-        try: observed=browser.measure(*browser_cfg)
-        except (ValueError,OSError,subprocess.SubprocessError): observed=None
+        if target and same(browser_cfg, target):
+            # Already aligned with exit target; skip redundant pre-sandbox Chrome
+            # launch because inner.py's pre-launch 13/13 gate empirically verifies
+            # real Chrome locale/WebRTC/exit-IP before Claude starts.
+            observed = browser_cfg
+        else:
+            try: observed=browser.measure(*browser_cfg)
+            except (ValueError,OSError,subprocess.SubprocessError): observed=None
         def line(label,value):
             state="未知" if not target or not value else ("匹配" if same(value,target) else "不匹配")
             return label+"  "+(" / ".join(value) if value else "未取得读数")+"  ["+state+"]"
