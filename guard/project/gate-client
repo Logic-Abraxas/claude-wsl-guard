@@ -8,7 +8,8 @@ meta = {}
 try:
     with socket.create_connection(("127.0.0.1", PORT), 1) as sock:
         sock.settimeout(35)
-        sock.sendall(b"footer\n" if mode == "status" else b"check\n")
+        cmd = b"footer\n" if mode == "status" else (b"submit\n" if mode == "submit" else b"check\n")
+        sock.sendall(cmd)
         payload = json.loads(sock.makefile("rb").readline(16384))
         if isinstance(payload, dict):
             if mode == "status" and payload.get("compact"):

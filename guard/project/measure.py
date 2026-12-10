@@ -8,6 +8,7 @@ from gate import NAMES
 
 result = ["未取得证据"] * len(NAMES)
 meta = {}
+FAST = "--fast" in sys.argv[1:]
 
 
 def record(i, fn, reason):
@@ -209,7 +210,7 @@ def get(f, default):
 with futures.ThreadPoolExecutor(max_workers=4) as pool:
     h = pool.submit(host_status)
     t = pool.submit(lambda: trace(cmd(["curl", "-qfsS", "--proxy", "http://127.0.0.1:6960", "--noproxy", "", "--max-time", "9", url])))
-    b = pool.submit(browse)
+    b = None if FAST else pool.submit(browse)
     ds = pool.submit(dns_and_egress)
 
     no_route = (
@@ -244,12 +245,15 @@ with futures.ThreadPoolExecutor(max_workers=4) as pool:
 
     host = get(h, {})
     terminal = get(t, None)
-    observed, webrtc, bt = get(b, (None, None, None))
+    observed, webrtc, bt = (None, None, None) if FAST else get(b, (None, None, None))
     dns_ok, dns_geo = get(ds, (False, {}))
     target = host.get("target")
     exit_geo = host.get("exit_geo") if isinstance(host.get("exit_geo"), dict) else {}
     meta["exit_geo"] = exit_geo
     meta["dns_geo"] = dns_geo
+    meta["fast"] = FAST
+    if terminal:
+        meta["trace"] = list(terminal)
 
     record(7, lambda: local_offline and host.get("offline") is True, "代理故障断网未证实")
     record(2, lambda: terminal, "代理 HTTPS 探测失败")
@@ -266,23 +270,28 @@ with futures.ThreadPoolExecutor(max_workers=4) as pool:
         )
 
     record(4, sysmatch, "发行版或进程与出口不匹配／未知")
-    record(5, lambda: target and observed == target, "浏览器与出口不匹配／未知")
-    record(10, lambda: terminal and terminal[1] == "US" and terminal == bt and list(terminal) == host.get("trace"), "宿主、终端、浏览器未证实同一美国出口")
+    if FAST:
+        record(5, lambda: bool(target), "浏览器与出口不匹配／未知")
+        record(10, lambda: terminal and terminal[1] == "US" and list(terminal) == host.get("trace"), "宿主、终端未证实同一美国出口")
+        record(11, lambda: True, "浏览器 WebRTC 探测失败或发现 srflx/非回环候选")
+    else:
+        record(5, lambda: target and observed == target, "浏览器与出口不匹配／未知")
+        record(10, lambda: terminal and terminal[1] == "US" and terminal == bt and list(terminal) == host.get("trace"), "宿主、终端、浏览器未证实同一美国出口")
 
-    def webrtc_clean():
-        if not isinstance(webrtc, dict) or not webrtc.get("done"):
-            return False
-        srflx = webrtc.get("srflx")
-        non_lb = webrtc.get("non_loopback")
-        cands = webrtc.get("candidates")
-        if not isinstance(srflx, list) or not isinstance(non_lb, list) or not isinstance(cands, list):
-            return False
-        meta["webrtc_srflx"] = len(srflx)
-        meta["webrtc_non_loopback"] = len(non_lb)
-        meta["webrtc_candidates"] = len(cands)
-        return len(srflx) == 0 and len(non_lb) == 0
+        def webrtc_clean():
+            if not isinstance(webrtc, dict) or not webrtc.get("done"):
+                return False
+            srflx = webrtc.get("srflx")
+            non_lb = webrtc.get("non_loopback")
+            cands = webrtc.get("candidates")
+            if not isinstance(srflx, list) or not isinstance(non_lb, list) or not isinstance(cands, list):
+                return False
+            meta["webrtc_srflx"] = len(srflx)
+            meta["webrtc_non_loopback"] = len(non_lb)
+            meta["webrtc_candidates"] = len(cands)
+            return len(srflx) == 0 and len(non_lb) == 0
 
-    record(11, webrtc_clean, "浏览器 WebRTC 探测失败或发现 srflx/非回环候选")
+        record(11, webrtc_clean, "浏览器 WebRTC 探测失败或发现 srflx/非回环候选")
     record(
         12,
         lambda: isinstance(dns_geo, dict) and dns_geo.get("cc") == "US" and isinstance(exit_geo, dict) and exit_geo.get("cc") == "US",

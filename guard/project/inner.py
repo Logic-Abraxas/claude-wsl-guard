@@ -68,7 +68,7 @@ async def wait_for_cli(child, monitor):
                 elif title is not None:
                     os.write(1,b"\x1b[23;2t")
                     title=None
-                await asyncio.sleep(0.10)
+                await asyncio.sleep(0.50)
         finally:
             if title is not None: os.write(1,b"\x1b[23;2t")
     watcher=asyncio.create_task(forward_resize())
@@ -124,14 +124,14 @@ async def main():
         if host=="www.cloudflare.com" and monitor.lock.locked():
             return True
         age=time.monotonic()-monitor.checked
-        if monitor.checked==0 or age>180:
+        if monitor.checked==0 or age>900:
             if monitor.lock.locked():
                 async with monitor.lock:
                     pass
-            if monitor.checked==0 or time.monotonic()-monitor.checked>180:
-                await monitor.check()
-        elif age>60 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
-            monitor.refresh=asyncio.create_task(monitor.check())
+            if monitor.checked==0 or time.monotonic()-monitor.checked>900:
+                await monitor.check(fast=(monitor.checked>0))
+        elif age>300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
+            monitor.refresh=asyncio.create_task(monitor.check(fast=True))
         return not any(monitor.items)
     monitor_server=await asyncio.start_server(monitor.handle,"127.0.0.1",PORT)
     broker=await start() if os.getenv("SESSION_BROWSER_TZ") and os.path.exists("/opt/google/chrome/chrome") else None
@@ -150,7 +150,7 @@ async def main():
         else:
             raise RuntimeError("private DNS unavailable")
         if sys.argv[1:2]==["/opt/claude/claude"] and not any(x in sys.argv[2:] for x in ("--version","-v","--help","-h")):
-            items=await monitor.check()
+            items=await monitor.check(fast=False)
             if any(items):
                 print("已阻断启动：未通过全部 12 项安全门禁，Claude Code 未启动，未发出任何 Claude 流量。",file=sys.stderr)
                 print(format_report(items,monitor.meta),file=sys.stderr)

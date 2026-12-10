@@ -39,7 +39,7 @@ def ip_geo(ip):
         raise ValueError("non-global IP")
     key=str(addr)
     old=_ip_geo_cache.get(key)
-    if old and time.monotonic()-old[0]<300:
+    if old and time.monotonic()-old[0]<600:
         return old[1]
     service="ipwho.is"
     loc=json.loads(tunnel(destination(service.encode()),service,"/"+key))
@@ -65,7 +65,7 @@ def locate(ip,cc):
     import time
     key=(str(ip),cc)
     old=_geo_cache.get(key)
-    if old and time.monotonic()-old[0]<300:
+    if old and time.monotonic()-old[0]<600:
         return old[1]
     info=ip_geo(ip)
     if cc!=info["cc"] or not re.fullmatch("[A-Z]{2}",cc):

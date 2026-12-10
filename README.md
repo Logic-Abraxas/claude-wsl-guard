@@ -29,9 +29,9 @@
 7. **12 项实时合规检查与三层硬门禁（启动前阻断 + 发消息阻断 + 全域出站阻断）**
    * **启动前硬闸门（Pre-Launch Gate）**：每次运行 `claude`（含 `claude auth`）在拉起真实 CLI 进程前，强制跑完 12 项全检；只要任意一项异常（代理、美国出口、DNS/归属地、UDP/WebRTC、系统/浏览器时区语言等），直接打印完整失败报告并拒绝启动 Claude 进程，确保零流量、零本地异常记录。
    * 通过只读挂载 `/etc/claude-code/managed-settings.json`：
-     * 状态栏每 4 秒刷新显示实时状态（如 `允许放行 12/12 | US <出口IP> | DNS:US | WebRTC:0/0 | UDP:封锁`）；
-     * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前强制执行 12 项检查；
-     * 沙箱代理层 `authorize()` 对**所有外部出站域名**执行二次门禁校验（不再仅限 `api.anthropic.com`，涵盖 `claude.ai`、`console.anthropic.com` 及一切外部目标），会话中途任意一项异常立即返回 `403 Guard blocked`。
+     * 状态栏每 30 秒低开销读取实时状态（如 `允许放行 12/12 | US <出口IP> | DNS:US | WebRTC:0/0 | UDP:封锁`），空闲时仅每 5 分钟后台轻量复检一次，避免频繁拉起无头 Chrome；
+     * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前实时校验路由、代理、出口 IP、美国归属、DNS 与 DNS 归属、UDP、IPv6 与系统时区（约 1 秒）；若 10 分钟内已通过完整 12/12 且出口 IP 未变，复用本会话的浏览器/WebRTC 证明以消除重复启动 Chrome 的卡顿，**一旦出口 IP 变动或满 10 分钟自动升级为完整 12/12（含双 Chrome）复检**；
+     * 沙箱代理层 `authorize()` 对**所有外部出站域名**执行 `<1ms` 热路径门禁校验（不再仅限 `api.anthropic.com`，涵盖 `claude.ai`、`console.anthropic.com` 及一切外部目标），任意一项异常立即返回 `403 Guard blocked`。
 
 ---
 

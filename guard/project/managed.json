@@ -2,7 +2,7 @@
   "statusLine": {
     "type": "command",
     "command": "/opt/guard/gate-client status",
-    "refreshInterval": 4
+    "refreshInterval": 30
   },
   "hooks": {
     "UserPromptSubmit": [

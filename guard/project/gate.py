@@ -19,6 +19,8 @@ NAMES = (
     "DNS出口归属地",
 )
 PORT = 18411
+IDLE_REFRESH_SEC = 300
+FULL_TTL_SEC = 600
 
 
 def compact_footer():
@@ -99,48 +101,85 @@ class Monitor:
         self.items = empty("未验证")
         self.meta = {}
         self.lock = asyncio.Lock()
-        self.checked = 0
+        self.checked = 0.0
+        self.full_checked = 0.0
+        self.full_trace = None
+        self.full_browser_meta = {}
         self.refresh = None
 
-    async def check(self):
+    async def _run_measure(self, fast):
+        args = ["/usr/bin/python3", "-I", "/opt/guard/measure.py"]
+        if fast:
+            args.append("--fast")
+        p = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            preexec_fn=self.restrict,
+        )
+        try:
+            output, _ = await asyncio.wait_for(p.communicate(), 28)
+            payload = json.loads(output)
+            if isinstance(payload, dict):
+                values = payload.get("items")
+                meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+            else:
+                values = payload
+                meta = {}
+            if p.returncode or not isinstance(values, list) or len(values) != len(NAMES) or not all(isinstance(x, str) for x in values):
+                raise ValueError()
+            return values, meta
+        except Exception:
+            if p.returncode is None:
+                p.kill()
+                await p.wait()
+            return empty("未取得完整检测报告"), {}
+
+    async def check(self, fast=False):
         async with self.lock:
+            now = time.monotonic()
+            use_fast = (
+                fast
+                and self.full_checked > 0
+                and (now - self.full_checked) < FULL_TTL_SEC
+                and not any(self.items)
+                and self.full_trace is not None
+            )
             if self.checked == 0:
                 self.items = empty("正在检测")
-            p = await asyncio.create_subprocess_exec(
-                "/usr/bin/python3", "-I", "/opt/guard/measure.py",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                preexec_fn=self.restrict,
-            )
-            try:
-                output, _ = await asyncio.wait_for(p.communicate(), 28)
-                payload = json.loads(output)
-                if isinstance(payload, dict):
-                    values = payload.get("items")
-                    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
-                else:
-                    values = payload
-                    meta = {}
-                if p.returncode or not isinstance(values, list) or len(values) != len(NAMES) or not all(isinstance(x, str) for x in values):
-                    raise ValueError()
-                self.items = values
-                self.meta = meta
-            except Exception:
-                if p.returncode is None:
-                    p.kill()
-                    await p.wait()
-                self.items = empty("未取得完整检测报告")
-                self.meta = {}
+            values, meta = await self._run_measure(use_fast)
+            if use_fast and not any(values) and meta.get("trace") != self.full_trace:
+                # Exit IP changed mid-session: immediately escalate to full check with Chrome.
+                use_fast = False
+                values, meta = await self._run_measure(False)
+            if use_fast and not any(values):
+                meta.update(self.full_browser_meta)
+            self.items = values
+            self.meta = meta
             self.checked = time.monotonic()
+            if not use_fast and not any(values):
+                self.full_checked = self.checked
+                self.full_trace = meta.get("trace")
+                self.full_browser_meta = {
+                    k: meta[k]
+                    for k in ("webrtc_srflx", "webrtc_non_loopback", "webrtc_candidates")
+                    if k in meta
+                }
+            elif any(values):
+                self.full_checked = 0.0
+                self.full_trace = None
+                self.full_browser_meta = {}
             return self.items
 
     async def handle(self, r, w):
         try:
             action = await asyncio.wait_for(r.readline(), 2)
             if action == b"check\n":
-                items = await self.check()
+                items = await self.check(fast=False)
+            elif action == b"submit\n":
+                items = await self.check(fast=True)
             elif action in (b"status\n", b"footer\n"):
-                if time.monotonic() - self.checked >= 60 and not self.lock.locked() and (self.refresh is None or self.refresh.done()):
-                    self.refresh = asyncio.create_task(self.check())
+                if time.monotonic() - self.checked >= IDLE_REFRESH_SEC and not self.lock.locked() and (self.refresh is None or self.refresh.done()):
+                    self.refresh = asyncio.create_task(self.check(fast=True))
                 items = self.items
             else:
                 return

@@ -24,7 +24,7 @@ WEBRTC_JS = """<body><script>
     });
     pc.createDataChannel('guard-probe');
     await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 1500);
+      const timer = setTimeout(resolve, 800);
       pc.onicecandidate = (e) => {
         if (e.candidate && e.candidate.candidate) {
           candidates.push(e.candidate.candidate);
@@ -131,7 +131,7 @@ async def serve(reader, writer, lock):
             raise ValueError("HTTPS URL required or browser busy")
         async with lock:
             target_url = PROBE if mode == "--locale" else (WEBRTC_PROBE if mode in ("--webrtc", "--probe") else url)
-            vtime = 2500 if mode in ("--webrtc", "--probe") else None
+            vtime = 1400 if mode in ("--webrtc", "--probe") else None
             proc = await asyncio.create_subprocess_exec(
                 *cmd(os.environ["SESSION_BROWSER_TZ"], os.environ["SESSION_BROWSER_LANG"], target_url, virtual_time_ms=vtime),
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,

@@ -15,6 +15,7 @@ STASHBOX_PORT = 6960
 PROXY = ("127.0.0.1", V2RAYN_PORT)
 _CACHE = {}
 _PROXY_CACHE = (0.0, None)
+_NETS_CACHE = (0.0, None)
 _DOH_ENDPOINTS = (
     ("cloudflare-dns.com", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
     ("1.0.0.1", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
@@ -72,6 +73,7 @@ def _win_sys_proxy():
     try:
         out = subprocess.check_output(
             [reg_exe, "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"],
+            stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=1.5,
             text=True,
@@ -118,7 +120,7 @@ def active_proxy(refresh=False):
 
     for cand in candidates:
         if _tcp_open(*cand):
-            _PROXY_CACHE = (now + 5.0, cand)
+            _PROXY_CACHE = (now + 60.0, cand)
             return cand
 
     invalidate_proxy()
@@ -161,11 +163,16 @@ def tunnel(ip, host, path, timeout=6):
 def local_networks():
     # Include addresses on locally connected networks even if they use
     # globally routable space in the host's network configuration.
+    global _NETS_CACHE
+    now = time.monotonic()
+    if _NETS_CACHE[1] is not None and now < _NETS_CACHE[0]:
+        return _NETS_CACHE[1]
     result=[]
-    data=json.loads(subprocess.check_output(["/usr/sbin/ip","-j","-4","addr","show"],timeout=2))
+    data=json.loads(subprocess.check_output(["/usr/sbin/ip","-j","-4","addr","show"],stdin=subprocess.DEVNULL,timeout=2))
     for iface in data:
         for addr in iface.get("addr_info",[]):
             result.append(ipaddress.ip_network((addr["local"],addr["prefixlen"]),strict=False))
+    _NETS_CACHE = (now + 60.0, result)
     return result
 
 def destination(name):
