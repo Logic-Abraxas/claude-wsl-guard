@@ -1,9 +1,9 @@
 import fcntl, ipaddress,json,os,tempfile
 from pathlib import Path
 import panel
-from routing import destination,tunnel
+from routing import destination,tunnel,v2rayn_state
 def snapshot():
-    data={"system": panel.system_default()}
+    data={"system": panel.system_default(), "v2rayn": v2rayn_state(refresh=True)}
     for attempt in range(2):
         try:
             domain="www.cloudflare.com"

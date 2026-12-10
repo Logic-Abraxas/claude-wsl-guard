@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ADDRESS = "127.66.0.53"
 LIMIT = 32
-DEFAULT_PORTS = (10808, 6960)
+DEFAULT_PORTS = (10808,)
 _last_port = None
 
 def _candidate_ports():

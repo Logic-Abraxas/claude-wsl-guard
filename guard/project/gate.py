@@ -17,6 +17,7 @@ NAMES = (
     "美国出口一致性",
     "WebRTC防泄露",
     "DNS出口归属地",
+    "v2rayN TUN与全局",
 )
 PORT = 18411
 IDLE_REFRESH_SEC = 300
@@ -57,8 +58,13 @@ def format_status_line(items, meta):
     state, color, count = short_status(items)
     parts = [f"{state} {count}"]
     if isinstance(meta, dict):
+        v2 = meta.get("v2rayn") or {}
         eg = meta.get("exit_geo") or {}
         dg = meta.get("dns_geo") or {}
+        if v2.get("ok"):
+            parts.append("v2rayN TUN·全局")
+        elif v2.get("strict"):
+            parts.append("v2rayN异常")
         if eg.get("ip"):
             parts.append(f"{eg.get('cc', '?')} {eg['ip']}")
         if dg.get("cc"):
@@ -81,6 +87,13 @@ def _fmt_geo(geo):
 def format_report(items, meta):
     lines = [summary(items)]
     if isinstance(meta, dict):
+        v2 = meta.get("v2rayn") or {}
+        if v2:
+            if v2.get("ok"):
+                tun_name = v2.get("tun_iface") or "TUN"
+                lines.append(f"代理策略: v2rayN ({v2.get('port', 10808)}) · TUN=已连接({tun_name}) · 路由={v2.get('routing') or 'Global'}")
+            else:
+                lines.append(f"代理策略: 不符合 ({v2.get('reason') or 'v2rayN TUN/全局未确认'})")
         lines.append("出口归属: " + _fmt_geo(meta.get("exit_geo")))
         lines.append("DNS 出口: " + _fmt_geo(meta.get("dns_geo")))
         udp_txt = "公网 UDP(NTP/STUN) 已阻断" if meta.get("udp_blocked") else "未证实阻断"

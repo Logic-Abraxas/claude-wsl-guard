@@ -1,21 +1,27 @@
 import asyncio
+import glob
 import http.client
 import ipaddress
 import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import ssl
 import time
+from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 V2RAYN_PORT = 10808
 STASHBOX_PORT = 6960
 PROXY = ("127.0.0.1", V2RAYN_PORT)
+STRICT_V2RAYN = os.environ.get("CLAUDE_GUARD_ALLOW_OTHER_PROXY", "") != "1"
 _CACHE = {}
 _PROXY_CACHE = (0.0, None)
 _NETS_CACHE = (0.0, None)
+_V2RAYN_CACHE = (0.0, None)
+_V2RAYN_DIR = None
 _DOH_ENDPOINTS = (
     ("cloudflare-dns.com", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
     ("1.0.0.1", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
@@ -95,8 +101,136 @@ def _win_sys_proxy():
 
 
 def invalidate_proxy():
-    global _PROXY_CACHE
+    global _PROXY_CACHE, _V2RAYN_CACHE
     _PROXY_CACHE = (0.0, None)
+    _V2RAYN_CACHE = (0.0, None)
+
+
+def _find_v2rayn_dir():
+    global _V2RAYN_DIR
+    if _V2RAYN_DIR is not None and (_V2RAYN_DIR / "guiConfigs/guiNConfig.json").is_file():
+        return _V2RAYN_DIR
+    env_dir = os.environ.get("CLAUDE_V2RAYN_DIR", "").strip()
+    patterns = [env_dir] if env_dir else []
+    patterns.extend([
+        "/mnt/c/Users/*/Desktop/v2rayN*",
+        "/mnt/c/Users/*/Downloads/v2rayN*",
+        "/mnt/c/Users/*/AppData/Roaming/v2rayN*",
+        "/mnt/c/v2rayN*",
+        "/mnt/d/v2rayN*",
+        "/mnt/c/Program Files*/v2rayN*",
+    ])
+    for pat in patterns:
+        if not pat:
+            continue
+        for match in sorted(glob.glob(pat)):
+            p = Path(match)
+            if (p / "guiConfigs/guiNConfig.json").is_file():
+                _V2RAYN_DIR = p
+                return p
+    return None
+
+
+def _windows_tun_up():
+    netsh = "/mnt/c/Windows/System32/netsh.exe"
+    if not os.access(netsh, os.X_OK):
+        return False, ""
+    try:
+        raw = subprocess.check_output(
+            [netsh, "interface", "show", "interface"],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False, ""
+    for enc in ("utf-8", "gbk"):
+        text = raw.decode(enc, "ignore")
+        for line in text.splitlines():
+            low = line.lower()
+            if "singbox_tun" in low or "sing-tun" in low or "wintun" in low:
+                if ("connected" in low and "disconnected" not in low) or ("已连接" in line and "已断开" not in line):
+                    name = line.strip().split()[-1]
+                    return True, name
+    return False, ""
+
+
+def v2rayn_state(refresh=False):
+    global _V2RAYN_CACHE
+    now = time.monotonic()
+    if not refresh and _V2RAYN_CACHE[1] is not None and now < _V2RAYN_CACHE[0]:
+        return _V2RAYN_CACHE[1]
+
+    info = {
+        "strict": STRICT_V2RAYN,
+        "ok": False,
+        "port": V2RAYN_PORT,
+        "port_open": False,
+        "enable_tun": False,
+        "tun_up": False,
+        "tun_iface": "",
+        "routing": "",
+        "is_global": False,
+        "reason": "",
+    }
+    if not STRICT_V2RAYN:
+        info["ok"] = True
+        _V2RAYN_CACHE = (now + 30.0, info)
+        return info
+
+    vdir = _find_v2rayn_dir()
+    if vdir is None:
+        info["reason"] = "未找到 v2rayN 配置目录（可设 CLAUDE_V2RAYN_DIR）"
+        _V2RAYN_CACHE = (now + 10.0, info)
+        return info
+
+    try:
+        cfg = json.loads((vdir / "guiConfigs/guiNConfig.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        info["reason"] = "无法读取 v2rayN guiNConfig.json"
+        _V2RAYN_CACHE = (now + 10.0, info)
+        return info
+
+    inbounds = cfg.get("Inbound") or []
+    if inbounds and isinstance(inbounds[0], dict) and isinstance(inbounds[0].get("LocalPort"), int):
+        info["port"] = inbounds[0]["LocalPort"]
+
+    info["port_open"] = _tcp_open("127.0.0.1", info["port"])
+    info["enable_tun"] = bool((cfg.get("TunModeItem") or {}).get("EnableTun"))
+    routing_id = str((cfg.get("RoutingBasicItem") or {}).get("RoutingIndexId") or "")
+
+    db_path = vdir / "guiConfigs/guiNDB.db"
+    if routing_id and db_path.is_file():
+        try:
+            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+            try:
+                row = con.execute("SELECT Remarks FROM RoutingItem WHERE Id = ?", (routing_id,)).fetchone()
+                if row and row[0]:
+                    info["routing"] = str(row[0])
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+
+    rlow = info["routing"].lower()
+    info["is_global"] = ("global" in rlow) or ("全局" in info["routing"])
+    info["tun_up"], info["tun_iface"] = _windows_tun_up()
+
+    reasons = []
+    if not info["port_open"]:
+        reasons.append(f"v2rayN 端口 {info['port']} 未监听")
+    if not info["enable_tun"]:
+        reasons.append("v2rayN 配置未开启 TUN 模式")
+    if not info["tun_up"]:
+        reasons.append("Windows TUN 网卡(singbox_tun)未连接")
+    if not info["is_global"]:
+        cur = info["routing"] or "未知"
+        reasons.append(f"v2rayN 路由非全局（当前：{cur}）")
+
+    info["ok"] = not reasons
+    info["reason"] = "；".join(reasons)
+    _V2RAYN_CACHE = (now + (30.0 if info["ok"] else 5.0), info)
+    return info
 
 
 def active_proxy(refresh=False):
@@ -104,6 +238,15 @@ def active_proxy(refresh=False):
     now = time.monotonic()
     if not refresh and _PROXY_CACHE[1] is not None and now < _PROXY_CACHE[0]:
         return _PROXY_CACHE[1]
+
+    if STRICT_V2RAYN:
+        st = v2rayn_state(refresh=refresh)
+        cand = ("127.0.0.1", st["port"])
+        if st["port_open"]:
+            _PROXY_CACHE = (now + 60.0, cand)
+            return cand
+        invalidate_proxy()
+        raise OSError(f"v2rayN proxy ({cand[1]}) unavailable")
 
     candidates = []
     win = _win_sys_proxy()

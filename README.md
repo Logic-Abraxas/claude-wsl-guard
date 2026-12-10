@@ -20,22 +20,22 @@
    * 宿主机 `iptables-legacy` / `ip6tables-legacy` 拦截 `claudedns.slice` 全部 TCP/UDP 53 & 853 出站（仅放行 IPv4 `127.66.0.53:53`）。
    * 沙箱内覆盖 `/etc/resolv.conf`（指向 `127.66.0.53`）和 `/etc/nsswitch.conf`（`hosts: files dns`），并运行私有 DoH 解析器将所有 DNS 查询转为 `POST https://cloudflare-dns.com/dns-query` 经本地代理发出，完全绕过 WSL 默认 DNS。
    * 运行时通过沙箱 `127.66.0.53:53` 向权威反射域名（`o-o.myaddr.l.google.com` TXT / `whoami.ds.akahelp.net` TXT）实测上游递归 DNS 出口 IP，并核验该 DNS 出口 IP 与代理出口 IP 归属地均为美国（`US`）。
-5. **代理桥接、SSRF 防护与故障自动断网（Fail-Closed）**
-   * 沙箱流量仅经 `127.0.0.1:6960` → UNIX socket `/run/claude-bridge` → 宿主代理（自动探测优先级：Windows 实时系统代理 → `v2rayN 10808` → `Stashbox 6960` → 环境变量回环代理）。
-   * 拒绝纯 IP、非 443 端口、本地域名、内网网段及云元数据地址（如 `169.254.169.254`）；上游代理故障时不会回退直连。
+5. **强制 v2rayN（TUN + 全局）代理桥接、SSRF 防护与故障自动断网（Fail-Closed）**
+   * 沙箱流量仅经 `127.0.0.1:6960` → UNIX socket `/run/claude-bridge` → **强制锁定走 `v2rayN (127.0.0.1:10808)`**（彻底无视 Windows 系统代理、`Stashbox 6960` 或 shell 环境变量，即使系统正在使用 Stashbox 也不会误走 Stashbox；如需放开其他代理可设置环境变量 `CLAUDE_GUARD_ALLOW_OTHER_PROXY=1`）。
+   * 同步校验 `v2rayN` 配置（`TunModeItem.EnableTun=true`）、Windows TUN 网卡（`singbox_tun` 已连接）与当前路由规则（`全局 / Global`），任意一项不满足直接拒绝启动；拒绝纯 IP、非 443 端口、本地域名、内网网段及云元数据地址（如 `169.254.169.254`）；上游代理故障时不会回退直连。
 6. **系统与浏览器时区、语言、出口 IP 三端统一**
    * `/etc/wsl.conf` 禁用 Windows 时区自动同步（`useWindowsTimezone=false`），`/etc/profile.d/claude-distro-locale.sh` 防止继承 Windows 终端中文环境。
    * 启动时自动通过代理探测出口 IP 归属与 IANA 时区，免密调用白名单脚本 `distro-region` 自动同步 Ubuntu 全局时区与 locale，并同步注入沙箱进程与受控无头 Chrome（`claude-browser`），通过 JS 实测 `Intl.DateTimeFormat().resolvedOptions().timeZone` 与 `navigator.language` 回读校验。
-7. **12 项实时合规检查与三层硬门禁（启动前阻断 + 发消息阻断 + 全域出站阻断）**
-   * **启动前硬闸门（Pre-Launch Gate）**：每次运行 `claude`（含 `claude auth`）在拉起真实 CLI 进程前，强制跑完 12 项全检；只要任意一项异常（代理、美国出口、DNS/归属地、UDP/WebRTC、系统/浏览器时区语言等），直接打印完整失败报告并拒绝启动 Claude 进程，确保零流量、零本地异常记录。
+7. **13 项实时合规检查与三层硬门禁（启动前阻断 + 发消息阻断 + 全域出站阻断）**
+   * **启动前硬闸门（Pre-Launch Gate）**：每次运行 `claude`（含 `claude auth`）在拉起真实 CLI 进程前，强制跑完 13 项全检；只要任意一项异常（v2rayN TUN/全局、代理、美国出口、DNS/归属地、UDP/WebRTC、系统/浏览器时区语言等），直接打印完整失败报告并拒绝启动 Claude 进程，确保零流量、零本地异常记录。
    * 通过只读挂载 `/etc/claude-code/managed-settings.json`：
-     * 状态栏每 30 秒低开销读取实时状态（如 `允许放行 12/12 | US <出口IP> | DNS:US | WebRTC:0/0 | UDP:封锁`），空闲时仅每 5 分钟后台轻量复检一次，避免频繁拉起无头 Chrome；
-     * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前实时校验路由、代理、出口 IP、美国归属、DNS 与 DNS 归属、UDP、IPv6 与系统时区（约 1 秒）；若 10 分钟内已通过完整 12/12 且出口 IP 未变，复用本会话的浏览器/WebRTC 证明以消除重复启动 Chrome 的卡顿，**一旦出口 IP 变动或满 10 分钟自动升级为完整 12/12（含双 Chrome）复检**；
+     * 状态栏每 30 秒低开销读取实时状态（如 `允许放行 13/13 | v2rayN TUN·全局 | US <出口IP> | DNS:US | WebRTC:0/0 | UDP:封锁`），空闲时仅每 5 分钟后台轻量复检一次，避免频繁拉起无头 Chrome；
+     * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前实时校验 v2rayN TUN/全局、路由、代理、出口 IP、美国归属、DNS 与 DNS 归属、UDP、IPv6 与系统时区（约 1 秒）；若 10 分钟内已通过完整 13/13 且出口 IP 未变，复用本会话的浏览器/WebRTC 证明以消除重复启动 Chrome 的卡顿，**一旦出口 IP 变动或满 10 分钟自动升级为完整 13/13（含双 Chrome）复检**；
      * 沙箱代理层 `authorize()` 对**所有外部出站域名**执行 `<1ms` 热路径门禁校验（不再仅限 `api.anthropic.com`，涵盖 `claude.ai`、`console.anthropic.com` 及一切外部目标），任意一项异常立即返回 `403 Guard blocked`。
 
 ---
 
-## 12 项实时检查清单
+## 13 项实时检查清单
 
 | # | 检查项 | 验证内容 |
 |---|---|---|
@@ -51,6 +51,7 @@
 | 10 | **美国出口一致性** | 宿主、沙箱终端 `curl`、沙箱 `claude-browser` 三者出口 IP 相同且国家码为 `US` |
 | 11 | **WebRTC防泄露** | Chrome 启用 `disable_non_proxied_udp` 策略，JS 实测 `RTCPeerConnection`（带 Google/Cloudflare 公网 STUN）断言 `srflx` 为空且无任何非回环 ICE 候选 |
 | 12 | **DNS出口归属地** | 通过沙箱 `127.66.0.53:53` 反射查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口 IP 与代理出口 IP 归属地均为 `US` |
+| 13 | **v2rayN TUN与全局** | 强制仅走 `v2rayN (10808)`（忽略 Stashbox 与系统代理），实测 `EnableTun=true`、`singbox_tun` 已连接且当前路由为 `全局/Global` |
 
 ---
 

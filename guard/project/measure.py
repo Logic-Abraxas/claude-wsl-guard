@@ -297,5 +297,12 @@ with futures.ThreadPoolExecutor(max_workers=4) as pool:
         lambda: isinstance(dns_geo, dict) and dns_geo.get("cc") == "US" and isinstance(exit_geo, dict) and exit_geo.get("cc") == "US",
         "DNS 递归出口或代理出口归属地未证实为美国",
     )
+    v2rayn = host.get("v2rayn") if isinstance(host.get("v2rayn"), dict) else {}
+    meta["v2rayn"] = v2rayn
+    record(
+        13,
+        lambda: v2rayn.get("ok") is True,
+        v2rayn.get("reason") or "未证实 v2rayN TUN 与全局模式",
+    )
 
 print(json.dumps({"items": result, "meta": meta}, ensure_ascii=False))

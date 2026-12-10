@@ -152,7 +152,7 @@ async def main():
         if sys.argv[1:2]==["/opt/claude/claude"] and not any(x in sys.argv[2:] for x in ("--version","-v","--help","-h")):
             items=await monitor.check(fast=False)
             if any(items):
-                print("已阻断启动：未通过全部 12 项安全门禁，Claude Code 未启动，未发出任何 Claude 流量。",file=sys.stderr)
+                print(f"已阻断启动：未通过全部 {len(items)} 项安全门禁，Claude Code 未启动，未发出任何 Claude 流量。",file=sys.stderr)
                 print(format_report(items,monitor.meta),file=sys.stderr)
                 return 2
         child = await asyncio.create_subprocess_exec(*sys.argv[1:], preexec_fn=restrict_payload)
