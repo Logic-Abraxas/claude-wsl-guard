@@ -109,18 +109,26 @@ async def main():
     if sys.argv[1:2]==["/opt/claude/claude"]:
         link_legacy_history()
     from browser import start
-    from gate import Monitor, PORT
-    import time
-    from urllib.parse import urlsplit
+    from gate import Monitor, PORT, format_report
+    import re, time
     monitor=Monitor(restrict_payload)
-    model_hosts={"api.anthropic.com",urlsplit(os.getenv("ANTHROPIC_BASE_URL","https://api.anthropic.com")).hostname}
     async def authorize(header):
         words=header.split(b"\r\n",1)[0].split()
-        if len(words)>1 and words[0]==b"CONNECT" and words[1].split(b":")[0].decode("ascii","ignore").lower() in model_hosts:
-            if time.monotonic()-monitor.checked>60 and not monitor.lock.locked():
-                await monitor.check()
-            return not any(monitor.items)
-        return True
+        if len(words)<2 or words[0]!=b"CONNECT":
+            return True
+        host=words[1].split(b":")[0].decode("ascii","ignore").lower()
+        if not host or not re.search(r"[a-z]",host):
+            return False
+        if host=="cloudflare-dns.com":
+            return True
+        if host=="www.cloudflare.com" and monitor.lock.locked():
+            return True
+        if monitor.lock.locked():
+            async with monitor.lock:
+                pass
+        if time.monotonic()-monitor.checked>60 and not monitor.lock.locked():
+            await monitor.check()
+        return not any(monitor.items)
     monitor_server=await asyncio.start_server(monitor.handle,"127.0.0.1",PORT)
     broker=await start() if os.getenv("SESSION_BROWSER_TZ") and os.path.exists("/opt/google/chrome/chrome") else None
     listener = await asyncio.start_server(partial(bridge, host_side=False,authorize=authorize), "127.0.0.1", 6960)
@@ -137,8 +145,12 @@ async def main():
                 await asyncio.sleep(.02)
         else:
             raise RuntimeError("private DNS unavailable")
-        if sys.argv[1:2]==["/opt/claude/claude"] and not any(x in sys.argv[2:] for x in ("--version","-v","--help","-h","auth")):
-            await monitor.check()
+        if sys.argv[1:2]==["/opt/claude/claude"] and not any(x in sys.argv[2:] for x in ("--version","-v","--help","-h")):
+            items=await monitor.check()
+            if any(items):
+                print("已阻断启动：未通过全部 12 项安全门禁，Claude Code 未启动，未发出任何 Claude 流量。",file=sys.stderr)
+                print(format_report(items,monitor.meta),file=sys.stderr)
+                return 2
         child = await asyncio.create_subprocess_exec(*sys.argv[1:], preexec_fn=restrict_payload)
         return await wait_for_cli(child,monitor)
     finally:

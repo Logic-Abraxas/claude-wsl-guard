@@ -26,11 +26,12 @@
 6. **系统与浏览器时区、语言、出口 IP 三端统一**
    * `/etc/wsl.conf` 禁用 Windows 时区自动同步（`useWindowsTimezone=false`），`/etc/profile.d/claude-distro-locale.sh` 防止继承 Windows 终端中文环境。
    * 启动时自动通过代理探测出口 IP 归属与 IANA 时区，免密调用白名单脚本 `distro-region` 自动同步 Ubuntu 全局时区与 locale，并同步注入沙箱进程与受控无头 Chrome（`claude-browser`），通过 JS 实测 `Intl.DateTimeFormat().resolvedOptions().timeZone` 与 `navigator.language` 回读校验。
-7. **12 项实时合规检查与双层硬门禁**
+7. **12 项实时合规检查与三层硬门禁（启动前阻断 + 发消息阻断 + 全域出站阻断）**
+   * **启动前硬闸门（Pre-Launch Gate）**：每次运行 `claude`（含 `claude auth`）在拉起真实 CLI 进程前，强制跑完 12 项全检；只要任意一项异常（代理、美国出口、DNS/归属地、UDP/WebRTC、系统/浏览器时区语言等），直接打印完整失败报告并拒绝启动 Claude 进程，确保零流量、零本地异常记录。
    * 通过只读挂载 `/etc/claude-code/managed-settings.json`：
      * 状态栏每 4 秒刷新显示实时状态（如 `允许放行 12/12 | US <出口IP> | DNS:US | WebRTC:0/0 | UDP:封锁`）；
      * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前强制执行 12 项检查；
-     * 沙箱代理层 `authorize()` 在转发至 `api.anthropic.com`（或 `ANTHROPIC_BASE_URL`）前二次校验，任意一项不通过直接返回 `403 Guard blocked`。
+     * 沙箱代理层 `authorize()` 对**所有外部出站域名**执行二次门禁校验（不再仅限 `api.anthropic.com`，涵盖 `claude.ai`、`console.anthropic.com` 及一切外部目标），会话中途任意一项异常立即返回 `403 Guard blocked`。
 
 ---
 
