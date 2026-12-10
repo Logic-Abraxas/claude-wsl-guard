@@ -203,5 +203,5 @@ def destination(name):
         raise ValueError("non-public destination")
     if len(_CACHE)>256:
         _CACHE.clear()
-    _CACHE[host]=(time.monotonic()+min(30,max(0,min(int(r["TTL"]) for r in records))),str(ips[0]))
+    _CACHE[host]=(time.monotonic()+min(300,max(60,min(int(r["TTL"]) for r in records))),str(ips[0]))
     return str(ips[0])

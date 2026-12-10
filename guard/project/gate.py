@@ -104,7 +104,8 @@ class Monitor:
 
     async def check(self):
         async with self.lock:
-            self.items = empty("正在检测")
+            if self.checked == 0:
+                self.items = empty("正在检测")
             p = await asyncio.create_subprocess_exec(
                 "/usr/bin/python3", "-I", "/opt/guard/measure.py",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
@@ -140,7 +141,6 @@ class Monitor:
             elif action in (b"status\n", b"footer\n"):
                 if time.monotonic() - self.checked >= 60 and not self.lock.locked() and (self.refresh is None or self.refresh.done()):
                     self.refresh = asyncio.create_task(self.check())
-                    self.items = empty("正在检测")
                 items = self.items
             else:
                 return

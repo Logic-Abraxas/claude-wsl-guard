@@ -123,11 +123,15 @@ async def main():
             return True
         if host=="www.cloudflare.com" and monitor.lock.locked():
             return True
-        if monitor.lock.locked():
-            async with monitor.lock:
-                pass
-        if time.monotonic()-monitor.checked>60 and not monitor.lock.locked():
-            await monitor.check()
+        age=time.monotonic()-monitor.checked
+        if monitor.checked==0 or age>180:
+            if monitor.lock.locked():
+                async with monitor.lock:
+                    pass
+            if monitor.checked==0 or time.monotonic()-monitor.checked>180:
+                await monitor.check()
+        elif age>60 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
+            monitor.refresh=asyncio.create_task(monitor.check())
         return not any(monitor.items)
     monitor_server=await asyncio.start_server(monitor.handle,"127.0.0.1",PORT)
     broker=await start() if os.getenv("SESSION_BROWSER_TZ") and os.path.exists("/opt/google/chrome/chrome") else None
