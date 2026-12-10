@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import ssl
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -22,6 +23,8 @@ _PROXY_CACHE = (0.0, None)
 _NETS_CACHE = (0.0, None)
 _V2RAYN_CACHE = (0.0, None)
 _V2RAYN_DIR = None
+_V2RAYN_LOCK = threading.Lock()
+_DNS_LOCK = threading.Lock()
 _DOH_ENDPOINTS = (
     ("cloudflare-dns.com", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
     ("1.0.0.1", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
@@ -160,6 +163,15 @@ def v2rayn_state(refresh=False):
     now = time.monotonic()
     if not refresh and _V2RAYN_CACHE[1] is not None and now < _V2RAYN_CACHE[0]:
         return _V2RAYN_CACHE[1]
+    with _V2RAYN_LOCK:
+        now = time.monotonic()
+        if not refresh and _V2RAYN_CACHE[1] is not None and now < _V2RAYN_CACHE[0]:
+            return _V2RAYN_CACHE[1]
+        return _v2rayn_state_locked(now)
+
+
+def _v2rayn_state_locked(now):
+    global _V2RAYN_CACHE
 
     info = {
         "strict": STRICT_V2RAYN,
@@ -329,29 +341,35 @@ def destination(name):
         if any(ipaddress.IPv4Address(entry[1]) in network for network in local_networks()):
             raise ValueError("destination on host network")
         return entry[1]
-    global _LAST_DOH
-    endpoints = _DOH_ENDPOINTS
-    if _LAST_DOH in _DOH_ENDPOINTS:
-        endpoints = (_LAST_DOH,) + tuple(e for e in _DOH_ENDPOINTS if e != _LAST_DOH)
-    last_err = None
-    answer = None
-    for connect_target, sni_host, path_tmpl in endpoints:
-        try:
-            answer = json.loads(tunnel(connect_target, sni_host, path_tmpl.format(host=quote(host))))
-            _LAST_DOH = (connect_target, sni_host, path_tmpl)
-            break
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            last_err = exc
-    if answer is None:
-        raise last_err or OSError("DoH bootstrap failed")
-    records=[r for r in answer.get("Answer",[]) if r.get("type")==1]
-    if answer.get("Status") != 0 or not records:
-        raise ValueError("no public address")
-    ips=[ipaddress.IPv4Address(r["data"]) for r in records]
-    nets=local_networks()
-    if any(not ip.is_global or ip.is_multicast or ip.is_reserved or any(ip in net for net in nets) for ip in ips):
-        raise ValueError("non-public destination")
-    if len(_CACHE)>256:
-        _CACHE.clear()
-    _CACHE[host]=(time.monotonic()+min(300,max(60,min(int(r["TTL"]) for r in records))),str(ips[0]))
-    return str(ips[0])
+    with _DNS_LOCK:
+        entry=_CACHE.get(host)
+        if entry and time.monotonic()<entry[0]:
+            if any(ipaddress.IPv4Address(entry[1]) in network for network in local_networks()):
+                raise ValueError("destination on host network")
+            return entry[1]
+        global _LAST_DOH
+        endpoints = _DOH_ENDPOINTS
+        if _LAST_DOH in _DOH_ENDPOINTS:
+            endpoints = (_LAST_DOH,) + tuple(e for e in _DOH_ENDPOINTS if e != _LAST_DOH)
+        last_err = None
+        answer = None
+        for connect_target, sni_host, path_tmpl in endpoints:
+            try:
+                answer = json.loads(tunnel(connect_target, sni_host, path_tmpl.format(host=quote(host))))
+                _LAST_DOH = (connect_target, sni_host, path_tmpl)
+                break
+            except (OSError, ValueError, http.client.HTTPException) as exc:
+                last_err = exc
+        if answer is None:
+            raise last_err or OSError("DoH bootstrap failed")
+        records=[r for r in answer.get("Answer",[]) if r.get("type")==1]
+        if answer.get("Status") != 0 or not records:
+            raise ValueError("no public address")
+        ips=[ipaddress.IPv4Address(r["data"]) for r in records]
+        nets=local_networks()
+        if any(not ip.is_global or ip.is_multicast or ip.is_reserved or any(ip in net for net in nets) for ip in ips):
+            raise ValueError("non-public destination")
+        if len(_CACHE)>256:
+            _CACHE.clear()
+        _CACHE[host]=(time.monotonic()+min(300,max(60,min(int(r["TTL"]) for r in records))),str(ips[0]))
+        return str(ips[0])

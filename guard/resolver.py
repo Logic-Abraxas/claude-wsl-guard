@@ -21,7 +21,7 @@ def lookup(query):
     global _last_port
     last_err = None
     for port in _candidate_ports():
-        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=5)
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=8)
         conn.set_tunnel("cloudflare-dns.com", 443)
         try:
             mime = "application/dns-message"

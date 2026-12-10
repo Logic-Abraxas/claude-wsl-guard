@@ -106,7 +106,7 @@ def _dns_skip_name(buf, off):
 def _dns_udp(domain, qtype):
     q = _dns_query_packet(domain, qtype)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.settimeout(6)
+        s.settimeout(8)
         s.connect(("127.66.0.53", 53))
         s.send(q)
         d = s.recv(4096)
@@ -153,14 +153,17 @@ def _extract_global_ipv4(text):
 def dns_and_egress():
     ok_local = False
     dns_geo = {}
-    try:
-        _dns_udp("example.com", 1)
-        ok_local = (
-            "nameserver 127.66.0.53" in Path("/etc/resolv.conf").read_text()
-            and all(denied("1.1.1.1", p, u) for p, u in ((53, True), (53, False), (853, False)))
-        )
-    except Exception:
-        ok_local = False
+    for _ in range(2):
+        try:
+            _dns_udp("example.com", 1)
+            ok_local = (
+                "nameserver 127.66.0.53" in Path("/etc/resolv.conf").read_text()
+                and all(denied("1.1.1.1", p, u) for p, u in ((53, True), (53, False), (853, False)))
+            )
+            if ok_local:
+                break
+        except Exception:
+            ok_local = False
 
     dns_ip = None
     for domain, prefer_prefix in (("o-o.myaddr.l.google.com", None), ("whoami.ds.akahelp.net", "ns ")):
@@ -207,9 +210,18 @@ def get(f, default):
         return default
 
 
+def terminal_trace():
+    for _ in range(2):
+        try:
+            return trace(cmd(["curl", "-qfsS", "--proxy", "http://127.0.0.1:6960", "--noproxy", "", "--max-time", "9", url]))
+        except Exception:
+            continue
+    return None
+
+
 with futures.ThreadPoolExecutor(max_workers=4) as pool:
     h = pool.submit(host_status)
-    t = pool.submit(lambda: trace(cmd(["curl", "-qfsS", "--proxy", "http://127.0.0.1:6960", "--noproxy", "", "--max-time", "9", url])))
+    t = pool.submit(terminal_trace)
     b = None if FAST else pool.submit(browse)
     ds = pool.submit(dns_and_egress)
 
