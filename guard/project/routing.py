@@ -15,6 +15,13 @@ STASHBOX_PORT = 6960
 PROXY = ("127.0.0.1", V2RAYN_PORT)
 _CACHE = {}
 _PROXY_CACHE = (0.0, None)
+_DOH_ENDPOINTS = (
+    ("cloudflare-dns.com", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
+    ("1.0.0.1", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
+    ("1.1.1.1", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
+    ("dns.google", "dns.google", "/resolve?name={host}&type=A"),
+)
+_LAST_DOH = None
 
 
 def _tcp_open(host, port, timeout=0.35):
@@ -130,14 +137,14 @@ def proxy_label(proxy=None):
 
 
 # Keep bootstrap independent of the DNS service being protected.
-def tunnel(ip, host, path):
+def tunnel(ip, host, path, timeout=6):
     proxy = active_proxy()
-    conn = http.client.HTTPConnection(*proxy, timeout=3)
+    conn = http.client.HTTPConnection(*proxy, timeout=timeout)
     try:
         conn.set_tunnel(ip, 443)
         conn.connect()
         conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=host)
-        conn.request("GET", path, headers={"Host":host,"Accept":("application/dns-json" if path.startswith("/dns-query?") else "*/*")})
+        conn.request("GET", path, headers={"Host":host,"Accept":("application/dns-json" if ("/dns-query?" in path or "/resolve?" in path) else "*/*")})
         r=conn.getresponse()
         if r.status != 200:
             raise ValueError("upstream HTTP status")
@@ -172,12 +179,21 @@ def destination(name):
         if any(ipaddress.IPv4Address(entry[1]) in network for network in local_networks()):
             raise ValueError("destination on host network")
         return entry[1]
-    for bootstrap in ("1.1.1.1","1.0.0.1"):
+    global _LAST_DOH
+    endpoints = _DOH_ENDPOINTS
+    if _LAST_DOH in _DOH_ENDPOINTS:
+        endpoints = (_LAST_DOH,) + tuple(e for e in _DOH_ENDPOINTS if e != _LAST_DOH)
+    last_err = None
+    answer = None
+    for connect_target, sni_host, path_tmpl in endpoints:
         try:
-            answer=json.loads(tunnel(bootstrap,"cloudflare-dns.com","/dns-query?name="+quote(host)+"&type=A"))
+            answer = json.loads(tunnel(connect_target, sni_host, path_tmpl.format(host=quote(host))))
+            _LAST_DOH = (connect_target, sni_host, path_tmpl)
             break
-        except (OSError,ValueError,http.client.HTTPException):
-            if bootstrap=="1.0.0.1": raise
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            last_err = exc
+    if answer is None:
+        raise last_err or OSError("DoH bootstrap failed")
     records=[r for r in answer.get("Answer",[]) if r.get("type")==1]
     if answer.get("Status") != 0 or not records:
         raise ValueError("no public address")
