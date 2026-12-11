@@ -110,8 +110,17 @@ fi
 
 # 3. Locate the real Claude Code CLI binary
 detect_claude_bin() {
-  local cand real
-  local candidates=(
+  local cand real pkg_dir pkg_bin
+  local candidates=()
+  pkg_dir="$TARGET_HOME/.npm-global/lib/node_modules/@anthropic-ai/claude-code"
+  if [[ -f "$pkg_dir/package.json" ]]; then
+    pkg_bin="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("bin") or {}).get("claude",""))' "$pkg_dir/package.json" 2>/dev/null || true)"
+    if [[ -n "$pkg_bin" ]]; then
+      candidates+=("$pkg_dir/$pkg_bin")
+    fi
+  fi
+  candidates+=(
+    "$pkg_dir/bin/claude.exe"
     "$TARGET_HOME/.npm-global/bin/claude"
     "/usr/local/bin/claude"
     "/usr/bin/claude"
@@ -128,7 +137,7 @@ detect_claude_bin() {
     if [[ -e "$cand" ]]; then
       real="$(readlink -f "$cand" 2>/dev/null || true)"
       if [[ -n "$real" && "$real" != "$INSTALL_BASE/entry" && -x "$real" ]]; then
-        printf '%s\n' "$cand"
+        printf '%s\n' "$real"
         return 0
       fi
     fi
@@ -145,7 +154,8 @@ if [[ -z "$CLAUDE_REAL_BIN" ]]; then
     exit 1
   fi
 else
-  if [[ ! -x "$(readlink -f "$CLAUDE_REAL_BIN" 2>/dev/null || echo "$CLAUDE_REAL_BIN")" ]]; then
+  CLAUDE_REAL_BIN="$(readlink -f "$CLAUDE_REAL_BIN" 2>/dev/null || echo "$CLAUDE_REAL_BIN")"
+  if [[ ! -x "$CLAUDE_REAL_BIN" ]]; then
     echo "ERROR: Specified --claude-bin is not executable: $CLAUDE_REAL_BIN" >&2
     exit 1
   fi
@@ -220,8 +230,8 @@ def patch(rel, replacements):
         text = text.replace(old, new)
     p.write_text(text)
 
-if (user, uid, gid, home, claude_bin) != ("ubuntu", "1000", "1000", "/home/ubuntu", "/home/ubuntu/.npm-global/bin/claude"):
-    patch("entry", [("/home/ubuntu/.npm-global/bin/claude", claude_bin)])
+if (user, uid, gid, home, claude_bin) != ("ubuntu", "1000", "1000", "/home/ubuntu", "/home/ubuntu/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"):
+    patch("entry", [("/home/ubuntu/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe", claude_bin)])
     patch("launch", [
         ("user-1000.slice/user@1000.service", f"user-{uid}.slice/user@{uid}.service"),
     ])
@@ -231,7 +241,7 @@ if (user, uid, gid, home, claude_bin) != ("ubuntu", "1000", "1000", "/home/ubunt
     ])
     patch("claude-dns-guard.service", [("user@1000.service", f"user@{uid}.service")])
     patch("project/outer.py", [
-        ('cli = (HOME / ".npm-global/bin/claude").resolve(strict=True)', f'cli = Path({claude_bin!r}).resolve(strict=True)'),
+        ('_DEFAULT_CLI = "/home/ubuntu/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"', f'_DEFAULT_CLI = {claude_bin!r}'),
         ('"--uid","1000","--gid","1000"', f'"--uid",{uid!r},"--gid",{gid!r}'),
         ('"--bind",str(private_home),"/home/ubuntu"', f'"--bind",str(private_home),{home!r}'),
         ('HOME="/home/ubuntu",USER="ubuntu",LOGNAME="ubuntu"', f'HOME={home!r},USER={user!r},LOGNAME={user!r}'),
@@ -313,7 +323,7 @@ PY
 )"
 fi
 
-# 7. Link ~/.local/bin/claude -> /usr/local/lib/claude-dns-guard/entry
+# 7. Link ~/.local/bin/claude (and ~/.npm-global/bin/claude shim) -> /usr/local/lib/claude-dns-guard/entry
 echo "==> Linking $TARGET_HOME/.local/bin/claude -> $INSTALL_BASE/entry..."
 install -d -m 0755 -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/bin"
 LINK_PATH="$TARGET_HOME/.local/bin/claude"
@@ -323,6 +333,13 @@ if [[ -e "$LINK_PATH" && ! -L "$LINK_PATH" ]]; then
 fi
 ln -sfn "$INSTALL_BASE/entry" "$LINK_PATH"
 chown -h "$TARGET_USER:$TARGET_USER" "$LINK_PATH"
+
+NPM_LINK_PATH="$TARGET_HOME/.npm-global/bin/claude"
+if [[ "$CLAUDE_REAL_BIN" == *"@anthropic-ai/claude-code"* && -d "$TARGET_HOME/.npm-global/bin" ]]; then
+  echo "==> Locking $NPM_LINK_PATH -> $INSTALL_BASE/entry (eliminates bare bypass in PATH)..."
+  ln -sfn "$INSTALL_BASE/entry" "$NPM_LINK_PATH"
+  chown -h "$TARGET_USER:$TARGET_USER" "$NPM_LINK_PATH"
+fi
 
 # 8. Enable and start systemd services
 if [[ -d /run/systemd/system ]]; then

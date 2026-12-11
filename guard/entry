@@ -1,3 +1,3 @@
 #!/bin/bash
 set -eu
-exec /usr/bin/systemd-run --user --scope --quiet --slice=claudedns.slice -- /usr/local/lib/claude-dns-guard/launch /home/ubuntu/.npm-global/bin/claude "$@"
+exec /usr/bin/systemd-run --user --scope --quiet --slice=claudedns.slice -- /usr/local/lib/claude-dns-guard/launch /home/ubuntu/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe "$@"

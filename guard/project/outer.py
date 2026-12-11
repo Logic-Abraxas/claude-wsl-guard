@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from functools import partial
@@ -15,7 +17,89 @@ import hostgate
 BASE = Path("/usr/local/lib/claude-dns-guard")
 HOME = Path.home()
 cwd = Path.cwd().resolve()
-cli = (HOME / ".npm-global/bin/claude").resolve(strict=True)
+_DEFAULT_CLI = "/home/ubuntu/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+
+
+def _resolve_real_cli():
+    pkg_dir = HOME / ".npm-global/lib/node_modules/@anthropic-ai/claude-code"
+    pkg_json = pkg_dir / "package.json"
+    if pkg_json.is_file():
+        try:
+            bin_rel = (json.loads(pkg_json.read_text()).get("bin") or {}).get("claude")
+            if bin_rel:
+                cand = (pkg_dir / bin_rel).resolve(strict=True)
+                if cand != BASE / "entry":
+                    return cand
+        except (OSError, ValueError):
+            pass
+    for raw in (sys.argv[1] if len(sys.argv) > 1 else "", _DEFAULT_CLI, str(HOME / ".npm-global/bin/claude")):
+        if not raw:
+            continue
+        try:
+            cand = Path(raw).resolve(strict=True)
+            if cand != BASE / "entry":
+                return cand
+        except OSError:
+            continue
+    raise SystemExit("找不到真实的 Claude Code 二进制文件。")
+
+
+def relock_npm_shim():
+    """Keep ~/.npm-global/bin/claude pointed at claude-dns-guard/entry (no sudo needed)."""
+    npm_bin = HOME / ".npm-global/bin/claude"
+    entry_path = BASE / "entry"
+    entry = str(entry_path)
+    try:
+        # Safety: never re-link if installed entry still invokes ~/.npm-global/bin/claude (avoids exec loop).
+        if not entry_path.is_file() or "/.npm-global/bin/claude" in entry_path.read_text(errors="ignore"):
+            return
+        if npm_bin.is_symlink() and os.readlink(npm_bin) != entry:
+            target = str(npm_bin.resolve(strict=False))
+            if "@anthropic-ai/claude-code" in target:
+                tmp = npm_bin.with_name(".claude.guard-link.tmp")
+                try:
+                    tmp.unlink()
+                except FileNotFoundError:
+                    pass
+                tmp.symlink_to(entry)
+                os.replace(tmp, npm_bin)
+    except OSError:
+        pass
+
+
+def handle_self_update():
+    from routing import active_proxy, v2rayn_state
+    st = v2rayn_state(refresh=True)
+    if not st.get("ok"):
+        print(f"已阻断升级：v2rayN 策略未通过（{st.get('reason') or '未知'}）。", file=sys.stderr)
+        return 2
+    host, port = active_proxy(refresh=True)
+    proxy_url = f"http://{host}:{port}"
+    npm_bin = shutil.which("npm") or "/usr/bin/npm"
+    env = dict(os.environ)
+    for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        env[k] = proxy_url
+    env.pop("all_proxy", None)
+    env.pop("ALL_PROXY", None)
+    print(f"正在通过守卫代理 ({proxy_url}) 升级 @anthropic-ai/claude-code ...", file=sys.stderr)
+    try:
+        res = subprocess.run([npm_bin, "install", "-g", "@anthropic-ai/claude-code@latest"], env=env)
+    finally:
+        relock_npm_shim()
+    if res.returncode != 0:
+        return res.returncode
+    ver = ""
+    pkg_json = HOME / ".npm-global/lib/node_modules/@anthropic-ai/claude-code/package.json"
+    if pkg_json.is_file():
+        try:
+            ver = json.loads(pkg_json.read_text()).get("version", "")
+        except (OSError, ValueError):
+            pass
+    print(f"升级完成{(' (v' + ver + ')') if ver else ''}，已自动重新锁定 ~/.npm-global/bin/claude -> {BASE / 'entry'}。", file=sys.stderr)
+    return 0
+
+
+cli = _resolve_real_cli()
 state = HOME / ".local/share/claude-project-homes"
 info = sys.argv[2:] in (["--version"], ["-v"], ["--help"], ["-h"])
 def validate_project():
@@ -130,12 +214,20 @@ def args(sock, private_home, cmd, region):
             "--chdir","/workspace" if info else str(cwd),"--","/usr/bin/python3","-I","/opt/guard/inner.py",*cmd]
 
 async def main():
-    if not info:
-        validate_project()
+    relock_npm_shim()
     command=sys.argv[1:]
     if "--bare" in command[1:]:
         raise SystemExit("此入口要求每条消息执行安全钩子，不支持 --bare。")
-    if Path(command[0]).resolve()==cli:
+    is_cli_cmd = (
+        command[0] in ("/opt/claude/claude", str(cli))
+        or command[0].endswith(("/bin/claude", "/bin/claude.exe"))
+        or (Path(command[0]).exists() and Path(command[0]).resolve() == cli)
+    )
+    if is_cli_cmd and command[1:2] == ["update"]:
+        return handle_self_update()
+    if not info:
+        validate_project()
+    if is_cli_cmd:
         command[0]="/opt/claude/claude"
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="claude-session-") as temp:
@@ -169,4 +261,5 @@ async def main():
             environment, argv=args(sock,private_home,command,region)
             proc=await asyncio.create_subprocess_exec(*argv, env=environment)
             return await proc.wait()
-sys.exit(asyncio.run(main()))
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
