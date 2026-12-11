@@ -106,10 +106,17 @@ def link_legacy_history():
         pass
 
 async def main():
+    def _log_loop_exc(_loop, context):
+        try:
+            with open("/tmp/guard-asyncio.log", "a", encoding="utf-8") as f:
+                f.write(f"{context.get('message', '')}: {context.get('exception')!r}\n")
+        except OSError:
+            pass
+    asyncio.get_running_loop().set_exception_handler(_log_loop_exc)
     if sys.argv[1:2]==["/opt/claude/claude"]:
         link_legacy_history()
     from browser import start
-    from gate import Monitor, PORT, format_report
+    from gate import FAIL_RETRY_SEC, Monitor, PORT, format_report
     import re, time
     monitor=Monitor(restrict_payload)
     async def authorize(header):
@@ -124,11 +131,13 @@ async def main():
         if host=="www.cloudflare.com" and monitor.lock.locked():
             return True
         age=time.monotonic()-monitor.checked
-        if monitor.checked==0 or age>900:
+        failed=any(monitor.items)
+        if monitor.checked==0 or age>900 or (failed and (age>=FAIL_RETRY_SEC or monitor.lock.locked())):
             if monitor.lock.locked():
                 async with monitor.lock:
                     pass
-            if monitor.checked==0 or time.monotonic()-monitor.checked>900:
+            age=time.monotonic()-monitor.checked
+            if monitor.checked==0 or age>900 or (any(monitor.items) and age>=FAIL_RETRY_SEC):
                 await monitor.check(fast=(monitor.checked>0))
         elif age>300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
             monitor.refresh=asyncio.create_task(monitor.check(fast=True))

@@ -1,0 +1,12 @@
+{
+  "DefaultGeolocationSetting": 2,
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "TranslateEnabled": false,
+  "SpellcheckEnabled": false,
+  "SpellCheckServiceEnabled": false,
+  "MetricsReportingEnabled": false,
+  "BackgroundModeEnabled": false,
+  "ComponentUpdatesEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false
+}

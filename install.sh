@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Claude WSL Guard Installer
-# Installs the cgroup/netns/bubblewrap/seccomp/DoH/region-sync/10-point-gate guard for Claude Code CLI on WSL2 Ubuntu.
+# Installs the cgroup/netns/bubblewrap/seccomp/DoH/region-sync/13-point-gate guard for Claude Code CLI on WSL2 Ubuntu.
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_BASE="/usr/local/lib/claude-dns-guard"
@@ -84,7 +84,8 @@ if [[ "$INSTALL_DEPS" -eq 1 ]]; then
   echo "==> Installing system dependencies via apt..."
   apt-get update -y
   apt-get install -y --no-install-recommends \
-    bubblewrap iptables whiptail curl ca-certificates locales libseccomp2 python3 iproute2 util-linux
+    bubblewrap iptables whiptail curl ca-certificates locales libseccomp2 python3 iproute2 util-linux \
+    fontconfig fonts-liberation fonts-dejavu-core
 fi
 
 # 2. Check core prerequisites
@@ -175,8 +176,10 @@ cp -f \
 cp -f \
   "$REPO_DIR/guard/project/bridge.py" \
   "$REPO_DIR/guard/project/browser.py" \
+  "$REPO_DIR/guard/project/chrome-policy.json" \
   "$REPO_DIR/guard/project/claude-browser" \
   "$REPO_DIR/guard/project/distro-region" \
+  "$REPO_DIR/guard/project/fonts.conf" \
   "$REPO_DIR/guard/project/gate-client" \
   "$REPO_DIR/guard/project/gate.py" \
   "$REPO_DIR/guard/project/group" \
@@ -191,6 +194,16 @@ cp -f \
   "$REPO_DIR/guard/project/passwd" \
   "$REPO_DIR/guard/project/routing.py" \
   "$INSTALL_BASE/project/"
+
+# Build pre-warmed Latin-only fontconfig cache for fast, zero-CJK headless Chrome startups
+if command -v fc-cache >/dev/null 2>&1 && [[ -f "$INSTALL_BASE/project/fonts.conf" ]]; then
+  rm -rf "$INSTALL_BASE/project/fontcache"
+  install -d -m 0755 -o root -g root "$INSTALL_BASE/project/fontcache"
+  tmp_fc="$(mktemp)"
+  sed "s|/opt/guard/fontcache|$INSTALL_BASE/project/fontcache|g" "$INSTALL_BASE/project/fonts.conf" > "$tmp_fc"
+  FONTCONFIG_FILE="$tmp_fc" fc-cache -f >/dev/null 2>&1 || true
+  rm -f "$tmp_fc"
+fi
 
 # Adapt user / UID / GID / HOME / CLAUDE_REAL_BIN if different from default ubuntu(1000) + ~/.npm-global/bin/claude
 python3 - "$INSTALL_BASE" "$TARGET_USER" "$TARGET_UID" "$TARGET_GID" "$TARGET_HOME" "$TARGET_SHELL" "$CLAUDE_REAL_BIN" <<'PY'
@@ -243,6 +256,7 @@ chmod 0755 \
   "$INSTALL_BASE/project/distro-region" \
   "$INSTALL_BASE/project/gate-client" \
   "$INSTALL_BASE/project/network"
+/usr/bin/python3 -I -m py_compile "$INSTALL_BASE/resolver.py" "$INSTALL_BASE/project/"*.py >/dev/null 2>&1 || true
 
 # 5. Install systemd units, profile.d script, and sudoers whitelist
 echo "==> Installing systemd units, profile.d locale hook, and sudoers whitelist..."

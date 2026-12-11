@@ -15,10 +15,10 @@
 3. **强制 IPv4-Only、公网 UDP 阻断与 WebRTC 防泄露**
    * 沙箱 netns 关闭 IPv6（`disable_ipv6=1`）+ Seccomp 拒绝 `AF_INET6` + 代理桥接仅解析 DNS `A` 记录并转发公网 IPv4 + 宿主机 `ip6tables-legacy` 兜底拦截。
    * 沙箱内无公网路由且桥接仅支持 HTTP `CONNECT <domain>:443` TCP 隧道，彻底阻断公网 UDP（NTP `123`、Cloudflare STUN `3478`、Google STUN `19302`、QUIC/HTTP3 等）。
-   * 无头 Chrome 显式启用 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 与 `--enforce-webrtc-ip-permission-check`，并在运行时用 JS `RTCPeerConnection` 实测断言零 `srflx` 公网 IP / 零非回环 ICE 候选泄露。
+   * 无头 Chrome 显式启用 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 与 `--enforce-webrtc-ip-permission-check`，并通过只读托管策略（`chrome-policy.json`）全局拒绝地理位置（`DefaultGeolocationSetting=2`）、关闭自动翻译与云端拼写；同时通过精简 `fonts.conf` + 预建 Latin-only `fontcache` 彻底屏蔽宿主中文字体（`CJK字体=0`），在运行时用 JS `RTCPeerConnection` 与 Canvas 实测断言零 `srflx` 公网 IP、零非回环 ICE 候选、定位 `denied` 且零中文字体泄露。
 4. **双层 DNS 防泄漏（强制加密 DoH + 递归出口归属地核验）**
    * 宿主机 `iptables-legacy` / `ip6tables-legacy` 拦截 `claudedns.slice` 全部 TCP/UDP 53 & 853 出站（仅放行 IPv4 `127.66.0.53:53`）。
-   * 沙箱内覆盖 `/etc/resolv.conf`（指向 `127.66.0.53`）和 `/etc/nsswitch.conf`（`hosts: files dns`），并运行私有 DoH 解析器将所有 DNS 查询转为 `POST https://cloudflare-dns.com/dns-query` 经本地代理发出，完全绕过 WSL 默认 DNS。
+   * 沙箱内覆盖 `/etc/resolv.conf`（指向 `127.66.0.53`）和 `/etc/nsswitch.conf`（`hosts: files dns`），并运行私有 DoH 解析器（支持 Keep-Alive 长连接复用与全局 SSLContext 缓存）将所有 DNS 查询转为 `POST https://cloudflare-dns.com/dns-query` 经本地代理发出，完全绕过并实测封锁 WSL 默认 DNS（`10.255.255.254:53`）及国内 DNS（`223.5.5.5:53`）。
    * 运行时通过沙箱 `127.66.0.53:53` 向权威反射域名（`o-o.myaddr.l.google.com` TXT / `whoami.ds.akahelp.net` TXT）实测上游递归 DNS 出口 IP，并核验该 DNS 出口 IP 与代理出口 IP 归属地均为美国（`US`）。
 5. **强制 v2rayN（TUN + 全局）代理桥接、SSRF 防护与故障自动断网（Fail-Closed）**
    * 沙箱流量仅经 `127.0.0.1:6960` → UNIX socket `/run/claude-bridge` → **强制锁定走 `v2rayN (127.0.0.1:10808)`**（彻底无视 Windows 系统代理、`Stashbox 6960` 或 shell 环境变量，即使系统正在使用 Stashbox 也不会误走 Stashbox；如需放开其他代理可设置环境变量 `CLAUDE_GUARD_ALLOW_OTHER_PROXY=1`）。
@@ -41,11 +41,11 @@
 |---|---|---|
 | 1 | **环境外出站** | 无公网路由、仅 `lo` 网卡、直连 `1.1.1.1:443` 被拒 |
 | 2 | **代理连接** | 经沙箱代理请求 `https://www.cloudflare.com/cdn-cgi/trace` 成功返回 IPv4 |
-| 3 | **DNS** | `127.66.0.53:53` DoH 解析成功、`/etc/resolv.conf` 正确、直连 53/853 被拒 |
-| 4 | **系统时区与语言** | 宿主、沙箱进程、`TZ`/`LC_CTYPE`、`/etc/localtime` 与出口归属完全一致 |
-| 5 | **浏览器时区与语言** | `claude-browser --probe` 实测 JS 时区与语言与出口目标一致 |
+| 3 | **DNS** | `127.66.0.53:53` DoH 解析成功、`/etc/resolv.conf` 正确、直连 `1.1.1.1` / WSL `10.255.255.254` / `223.5.5.5` 的 53/853 均被拒 |
+| 4 | **系统时区与语言** | 宿主、沙箱进程、`TZ`/`LC_CTYPE`、`/etc/localtime` 与出口归属完全一致，且本机 UTC 时钟与远端 `Date` 头偏差 `<= 60s` |
+| 5 | **浏览器时区与语言** | `claude-browser --probe` 实测 JS 时区、`navigator.language`/`languages`、地理位置权限（`denied`）及零 CJK 字体隔离全部通过 |
 | 6 | **宿主管理接口** | `/init`、`/run/WSL`、`docker.sock`、user bus 不可见，且拒绝内网与 `169.254.169.254` |
-| 7 | **代理故障断网** | 无效代理直接失败（curl rc=7）且宿主 `outage_check()` 验证不放行 |
+| 7 | **代理故障断网** | 无效代理直接失败（curl rc=7）、直连 WSL/国内 DNS 被拒且宿主 `outage_check()` 验证不放行 |
 | 8 | **UDP** | 无公网路由，且向公网 NTP (`1.1.1.1:123`) 及 STUN (`1.1.1.1:3478` / `74.125.250.129:19302`) 发 UDP 均被内核拒绝 |
 | 9 | **IPv6** | `/proc/net/if_inet6` 为空且连接 `2606:4700:4700::1111:443` 被拒 |
 | 10 | **美国出口一致性** | 宿主、沙箱终端 `curl`、沙箱 `claude-browser` 三者出口 IP 相同且国家码为 `US` |
@@ -77,14 +77,16 @@ claude-wsl-guard/
 │       ├── inner.py                   # 沙箱内编排：Seccomp、代理授权、DoH、browser、monitor
 │       ├── bridge.py                  # 沙箱内外 UNIX socket 代理桥接与故障断网自检
 │       ├── routing.py                 # 代理自动探测、公网 IPv4 A 记录 DoH 解析、防 SSRF
-│       ├── browser.py                 # 二级沙箱无头 Chrome broker 与 JS 时区语言读数校验
+│       ├── browser.py                 # 二级沙箱无头 Chrome broker（字体隔离、定位拒绝、WebRTC/时区语言校验）
+│       ├── chrome-policy.json         # 无头 Chrome 托管策略（拒绝定位、禁用非代理 WebRTC UDP、关闭翻译/云拼写）
+│       ├── fonts.conf                 # 无头 Chrome 精简 Latin-only Fontconfig 配置（屏蔽宿主 CJK 字体）
 │       ├── claude-browser             # 沙箱内无头浏览器客户端
 │       ├── distro-region              # 白名单免密脚本：同步 WSL Ubuntu 全局时区与 locale
-│       ├── panel.py                   # 出口地理探测、系统同步与交互式浏览器对齐菜单
+│       ├── panel.py                   # 出口地理探测（并行预热 DoH 与 v2rayN 状态）、系统同步与交互式对齐菜单
 │       ├── hostgate.py                # 宿主快照与 per-project home 最小化初始化
-│       ├── gate.py                    # 10 项监测调度与状态栏格式化
+│       ├── gate.py                    # 13 项监测调度、15s 失败快速重试与状态栏格式化
 │       ├── gate-client                # 状态栏 / UserPromptSubmit Hook / --session-check 客户端
-│       ├── measure.py                 # 10 项合规实测执行器
+│       ├── measure.py                 # 13 项合规实测执行器（含时钟偏差与 DNS 断线兜底检测）
 │       ├── managed.json               # 挂载至 /etc/claude-code/managed-settings.json 的托管门禁
 │       ├── network                    # 沙箱 netns 初始化（启用 lo、禁用 IPv6）
 │       ├── hosts / passwd / group     # 沙箱最小化系统文件
@@ -154,7 +156,7 @@ export PATH="$HOME/.local/bin:$PATH"
 > sudo systemctl status claude-doh.service claude-dns-guard.service --no-pager
 > ```
 
-### 第四步：运行 12 项合规自检
+### 第四步：运行 13 项合规自检
 
 请先确保你的代理已开启且出口为**美国节点**，然后执行：
 
@@ -172,13 +174,15 @@ claude --session-check
 API 域名 <你的美国出口IP> (US，语言按地区推定)  America/New_York / en-US
 系统  America/New_York / en-US  [匹配]
 浏览器  America/New_York / en-US  [匹配]
-允许放行 12/12
+允许放行 13/13
+代理策略: v2rayN (10808) · TUN=已连接(singbox_tun) · 路由=V3-全局(Global)
 出口归属: <你的美国出口IP> (US · ... · ...)
 DNS 出口: <Cloudflare US 递归 DNS IP> (US · ... · Cloudflare, Inc.)
 UDP/WebRTC: 公网 UDP(NTP/STUN) 已阻断 · WebRTC ICE srflx=0, 非回环=0, 候选=0
+浏览器/时钟: 定位=denied · CJK字体=0 · languages=en-US
    1. 环境外出站: [PASS]
   ...
-  12. DNS出口归属地: [PASS]
+  13. v2rayN TUN与全局: [PASS]
 ```
 
 ---

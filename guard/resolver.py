@@ -1,13 +1,27 @@
 import asyncio
 import http.client
 import os
+import ssl
 import struct
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 ADDRESS = "127.66.0.53"
 LIMIT = 32
 DEFAULT_PORTS = (10808,)
 _last_port = None
+_SSL_CTX = ssl.create_default_context()
+_LOCAL = threading.local()
+
+def _close_local():
+    conn = getattr(_LOCAL, "conn", None)
+    _LOCAL.conn = None
+    _LOCAL.port = None
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 def _candidate_ports():
     forced = os.environ.get("CLAUDE_DOH_PROXY_PORT")
@@ -20,25 +34,34 @@ def _candidate_ports():
 def lookup(query):
     global _last_port
     last_err = None
+    mime = "application/dns-message"
     for port in _candidate_ports():
-        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=8)
-        conn.set_tunnel("cloudflare-dns.com", 443)
-        try:
-            mime = "application/dns-message"
-            conn.request("POST", "/dns-query", body=query,
-                         headers={"Host": "cloudflare-dns.com", "Content-Type": mime, "Accept": mime})
-            resp = conn.getresponse()
-            if resp.status != 200 or resp.getheader("Content-Type", "").split(";")[0] != mime:
-                raise ValueError("DoH request rejected")
-            data = resp.read(65536)
-            if not 12 <= len(data) <= 65535 or data[:2] != query[:2] or not data[2] & 128:
-                raise ValueError("invalid DNS response")
-            _last_port = port
-            return data
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            last_err = exc
-        finally:
-            conn.close()
+        for attempt in range(2):
+            conn = getattr(_LOCAL, "conn", None)
+            if conn is None or getattr(_LOCAL, "port", None) != port:
+                _close_local()
+                conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=8, context=_SSL_CTX)
+                conn.set_tunnel("cloudflare-dns.com", 443)
+                _LOCAL.conn = conn
+                _LOCAL.port = port
+            try:
+                conn.request("POST", "/dns-query", body=query,
+                             headers={"Host": "cloudflare-dns.com", "Content-Type": mime, "Accept": mime, "Connection": "keep-alive"})
+                resp = conn.getresponse()
+                if resp.status != 200 or resp.getheader("Content-Type", "").split(";")[0] != mime:
+                    _close_local()
+                    raise ValueError("DoH request rejected")
+                data = resp.read(65536)
+                if not 12 <= len(data) <= 65535 or data[:2] != query[:2] or not data[2] & 128:
+                    _close_local()
+                    raise ValueError("invalid DNS response")
+                if resp.will_close:
+                    _close_local()
+                _last_port = port
+                return data
+            except (OSError, ValueError, http.client.HTTPException) as exc:
+                _close_local()
+                last_err = exc
     raise last_err or OSError("no DoH proxy available")
 
 def short_reply(query, flags):
@@ -99,4 +122,5 @@ async def main():
     async with server:
         await server.serve_forever()
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -12,6 +12,22 @@ LOCALE_JS = "<body><script>document.body.textContent=JSON.stringify([Intl.DateTi
 WEBRTC_JS = """<body><script>
 (async () => {
   const locale = [Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.language];
+  const languages = Array.from(navigator.languages || []);
+  let geo_perm = 'unknown';
+  try {
+    const perm = await navigator.permissions.query({name: 'geolocation'});
+    geo_perm = perm.state;
+  } catch (e) {
+    geo_perm = 'denied';
+  }
+  let cjk_fonts = [];
+  try {
+    const ctx = document.createElement('canvas').getContext('2d');
+    const measure = (f) => { ctx.font = '48px ' + f; return ctx.measureText('测试中文Abc123').width; };
+    const base = measure('sans-serif');
+    cjk_fonts = ['Microsoft YaHei', 'Noto Sans CJK SC', 'PingFang SC', 'SimSun', 'AR PL UMing CN']
+      .filter((f) => measure(String.fromCharCode(34) + f + String.fromCharCode(34) + ', sans-serif') !== base);
+  } catch (e) {}
   const candidates = [];
   let state = 'init';
   let error = '';
@@ -24,7 +40,7 @@ WEBRTC_JS = """<body><script>
     });
     pc.createDataChannel('guard-probe');
     await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 400);
+      const timer = setTimeout(resolve, 300);
       pc.onicecandidate = (e) => {
         if (e.candidate && e.candidate.candidate) {
           candidates.push(e.candidate.candidate);
@@ -45,13 +61,14 @@ WEBRTC_JS = """<body><script>
     state = 'error';
     error = String(e);
   }
-  document.body.textContent = JSON.stringify({locale, webrtc: {done: !error, state, error, candidates}});
+  document.body.textContent = JSON.stringify({locale, languages, geo_perm, cjk_fonts, webrtc: {done: !error, state, error, candidates}});
 })();
 </script></body>"""
 
 PROBE = "data:text/html," + quote(LOCALE_JS)
 WEBRTC_PROBE = "data:text/html," + quote(WEBRTC_JS)
 PORT = 18207
+_GUARD_DIR = Path(__file__).resolve().parent
 
 
 def analyze_webrtc(raw):
@@ -95,13 +112,32 @@ def cmd(zone, lang, url, offline=False, virtual_time_ms=None):
         "--dir", "/home", "--dir", "/run", "--dir", "/etc", "--chdir", "/tmp",
         "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "TZ", zone, "--setenv", "LANG", "C.UTF-8",
     ]
-    for f in ("ssl/certs/ca-certificates.crt", "hosts", "resolv.conf", "passwd", "group", "ld.so.cache", "fonts"):
+    fonts_conf = _GUARD_DIR / "fonts.conf"
+    font_cache = _GUARD_DIR / "fontcache"
+    latin_dirs = [sub for sub in ("/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/dejavu") if os.path.isdir(sub)]
+    if fonts_conf.is_file() and latin_dirs:
+        a += ["--tmpfs", "/usr/share/fonts"]
+        for sub in latin_dirs:
+            a += ["--ro-bind", sub, sub]
+        a += ["--dir", "/etc/fonts", "--ro-bind", str(fonts_conf), "/etc/fonts/fonts.conf", "--setenv", "FONTCONFIG_FILE", "/etc/fonts/fonts.conf"]
+        if font_cache.is_dir():
+            a += ["--dir", "/opt/guard", "--ro-bind", str(font_cache), "/opt/guard/fontcache"]
+    else:
+        if os.path.exists("/etc/fonts"):
+            a += ["--ro-bind", os.path.realpath("/etc/fonts"), "/etc/fonts"]
+    policy_file = _GUARD_DIR / "chrome-policy.json"
+    if policy_file.is_file():
+        a += ["--dir", "/etc/opt/chrome/policies/managed", "--ro-bind", str(policy_file), "/etc/opt/chrome/policies/managed/guard.json"]
+    for f in ("ssl/certs/ca-certificates.crt", "hosts", "resolv.conf", "passwd", "group", "ld.so.cache"):
         path = "/etc/" + f
         if os.path.exists(path):
             a += ["--ro-bind", os.path.realpath(path), path]
     chrome_args = [
-        "/opt/google/chrome/chrome", "--headless", "--disable-gpu", "--no-first-run",
-        "--disable-dev-shm-usage", "--disable-background-networking", "--disable-extensions",
+        "/opt/google/chrome/chrome", "--headless", "--disable-gpu", "--disable-software-rasterizer",
+        "--no-first-run", "--no-default-browser-check", "--disable-dev-shm-usage",
+        "--disable-background-networking", "--disable-extensions", "--disable-component-update",
+        "--disable-sync", "--disable-translate", "--disable-default-apps",
+        "--metrics-recording-only", "--mute-audio", "--blink-settings=imagesEnabled=false",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--enforce-webrtc-ip-permission-check",
         "--user-data-dir=/tmp/profile", "--proxy-server=http://127.0.0.1:6960",
@@ -131,7 +167,7 @@ async def serve(reader, writer, sem):
             raise ValueError("HTTPS URL required or browser busy")
         async with sem:
             target_url = PROBE if mode == "--locale" else (WEBRTC_PROBE if mode in ("--webrtc", "--probe") else url)
-            vtime = 800 if mode in ("--webrtc", "--probe") else None
+            vtime = 600 if mode in ("--webrtc", "--probe") else None
             offline = mode == "--locale"
             proc = await asyncio.create_subprocess_exec(
                 *cmd(os.environ["SESSION_BROWSER_TZ"], os.environ["SESSION_BROWSER_LANG"], target_url, offline=offline, virtual_time_ms=vtime),
@@ -148,7 +184,7 @@ async def serve(reader, writer, sem):
                     raise ValueError("browser failed")
                 return output
 
-            output = await asyncio.wait_for(collect(), 18)
+            output = await asyncio.wait_for(collect(), 14)
             if mode == "--locale":
                 match = re.search(rb"<body>(\[.*?\])</body>", output)
                 if not match:
@@ -163,15 +199,24 @@ async def serve(reader, writer, sem):
                 if mode == "--webrtc":
                     output = json.dumps(webrtc).encode() + b"\n"
                 else:
-                    output = json.dumps({"locale": payload.get("locale"), "webrtc": webrtc}).encode() + b"\n"
+                    output = json.dumps({
+                        "locale": payload.get("locale"),
+                        "languages": payload.get("languages"),
+                        "geo_perm": payload.get("geo_perm"),
+                        "cjk_fonts": payload.get("cjk_fonts"),
+                        "webrtc": webrtc,
+                    }).encode() + b"\n"
             writer.write(b"OK\n" + output)
-    except (OSError, ValueError, TimeoutError):
+    except (OSError, ValueError, TimeoutError, asyncio.TimeoutError):
         writer.write(b"ERROR: browser unavailable, busy or page out of bounds\n")
     finally:
         if proc and proc.returncode is None:
             proc.kill()
             await proc.wait()
-        await writer.drain()
+        try:
+            await writer.drain()
+        except OSError:
+            pass
         writer.close()
 
 

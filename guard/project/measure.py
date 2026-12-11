@@ -1,4 +1,6 @@
 import concurrent.futures as futures
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import errno, html, ipaddress, json, locale, os, re, socket, struct, subprocess
 from pathlib import Path
 import sys
@@ -65,14 +67,20 @@ def trace(body):
 
 
 def browse_probe():
-    probe = json.loads(cmd(["/opt/claude/claude-browser", "--probe"], limit=14))
-    return probe.get("locale"), probe.get("webrtc")
+    probe = json.loads(cmd(["/opt/claude/claude-browser", "--probe"], limit=15))
+    return (
+        probe.get("locale"),
+        probe.get("webrtc"),
+        probe.get("languages"),
+        probe.get("geo_perm"),
+        probe.get("cjk_fonts"),
+    )
 
 
 def browse_trace():
     for _ in range(2):
         try:
-            return trace(cmd(["/opt/claude/claude-browser", url], limit=14))
+            return trace(cmd(["/opt/claude/claude-browser", url], limit=15))
         except Exception:
             pass
     return None
@@ -183,6 +191,9 @@ def dns_and_egress():
         dns_replied
         and "nameserver 127.66.0.53" in Path("/etc/resolv.conf").read_text()
         and all(denied("1.1.1.1", p, u) for p, u in ((53, True), (53, False), (853, False)))
+        and denied("10.255.255.254", 53, True)
+        and denied("10.255.255.254", 53, False)
+        and denied("223.5.5.5", 53, True)
     )
 
     if dns_ip:
@@ -202,7 +213,13 @@ def fail_closed(direct_443_denied):
             ["curl", "-qfsS", "--noproxy", "", "--proxy", f"http://127.0.0.1:{p}", "--max-time", "2", url],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        return r.returncode == 7 and direct_443_denied and no_route
+        return (
+            r.returncode == 7
+            and direct_443_denied
+            and no_route
+            and denied("10.255.255.254", 53, True)
+            and denied("223.5.5.5", 53, True)
+        )
 
 
 def get(f, default):
@@ -215,10 +232,21 @@ def get(f, default):
 def terminal_trace():
     for _ in range(2):
         try:
-            return trace(cmd(["curl", "-qfsS", "--proxy", "http://127.0.0.1:6960", "--noproxy", "", "--max-time", "9", url]))
+            raw = cmd(["curl", "-qfsSi", "--proxy", "http://127.0.0.1:6960", "--noproxy", "", "--max-time", "9", url])
+            skew = None
+            dates = re.findall(r"(?im)^date:\s*([^\r\n]+)$", raw)
+            if dates:
+                try:
+                    remote_dt = parsedate_to_datetime(dates[-1].strip())
+                    if remote_dt.tzinfo is None:
+                        remote_dt = remote_dt.replace(tzinfo=timezone.utc)
+                    skew = round(abs((datetime.now(timezone.utc) - remote_dt).total_seconds()), 1)
+                except Exception:
+                    skew = None
+            return trace(raw), skew
         except Exception:
             continue
-    return None
+    return None, None
 
 
 with futures.ThreadPoolExecutor(max_workers=5) as pool:
@@ -260,8 +288,8 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
     record(9, lambda: ipv6_ok, "IPv6 未验证阻断")
 
     host = get(h, {})
-    terminal = get(t, None)
-    observed, webrtc = (None, None) if FAST else get(bp, (None, None))
+    terminal, clock_skew = get(t, (None, None))
+    observed, webrtc, browser_langs, geo_perm, cjk_fonts = (None, None, None, None, None) if FAST else get(bp, (None, None, None, None, None))
     bt = None if FAST else get(bt_fut, None)
     dns_ok, dns_geo = get(ds, (False, {}))
     target = host.get("target")
@@ -269,6 +297,8 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
     meta["exit_geo"] = exit_geo
     meta["dns_geo"] = dns_geo
     meta["fast"] = FAST
+    if clock_skew is not None:
+        meta["clock_skew_sec"] = clock_skew
     if terminal:
         meta["trace"] = list(terminal)
 
@@ -284,15 +314,37 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
             and host["system"] == target
             and [os.environ.get("TZ"), lang] == target
             and Path("/etc/localtime").read_bytes() == Path("/usr/share/zoneinfo", target[0]).read_bytes()
+            and (clock_skew is None or clock_skew <= 60)
         )
 
-    record(4, sysmatch, "发行版或进程与出口不匹配／未知")
+    record(4, sysmatch, "发行版或进程与出口/时钟不匹配")
     if FAST:
         record(5, lambda: bool(target), "浏览器与出口不匹配／未知")
         record(10, lambda: terminal and terminal[1] == "US" and list(terminal) == host.get("trace"), "宿主、终端未证实同一美国出口")
         record(11, lambda: True, "浏览器 WebRTC 探测失败或发现 srflx/非回环候选")
     else:
-        record(5, lambda: target and observed == target, "浏览器与出口不匹配／未知")
+        if isinstance(browser_langs, list):
+            meta["browser_languages"] = browser_langs
+        if isinstance(geo_perm, str):
+            meta["geo_perm"] = geo_perm
+        if isinstance(cjk_fonts, list):
+            meta["cjk_fonts"] = cjk_fonts
+
+        def browser_clean():
+            if not (target and observed == target):
+                return False
+            if geo_perm != "denied":
+                return False
+            if not isinstance(cjk_fonts, list) or len(cjk_fonts) != 0:
+                return False
+            if isinstance(browser_langs, list) and browser_langs:
+                if len(browser_langs) != len(set(browser_langs)):
+                    return False
+                if not str(target[1]).lower().startswith("zh") and any(str(x).lower().startswith("zh") for x in browser_langs):
+                    return False
+            return True
+
+        record(5, browser_clean, "浏览器区域/定位/字体隔离未通过")
         record(10, lambda: terminal and terminal[1] == "US" and terminal == bt and list(terminal) == host.get("trace"), "宿主、终端、浏览器未证实同一美国出口")
 
         def webrtc_clean():

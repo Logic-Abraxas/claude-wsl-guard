@@ -89,6 +89,9 @@ def args(sock, private_home, cmd, region):
         opt.extend(["--ro-bind",str(BASE/p),"/etc/"+p])
     for p in ("bridge.py","inner.py","browser.py","gate.py","gate-client","measure.py"):
         opt.extend(["--ro-bind",str(BASE/"project"/p),"/opt/guard/"+p])
+    for p in ("fonts.conf","fontcache","chrome-policy.json"):
+        if (BASE/"project"/p).exists():
+            opt.extend(["--ro-bind",str(BASE/"project"/p),"/opt/guard/"+p])
     opt.extend(["--ro-bind",str(BASE/"resolver.py"),"/opt/guard/resolver.py",
                 "--ro-bind",str(cli),"/opt/claude/claude","--ro-bind",sock,"/run/claude-bridge"])
     if Path("/opt/google/chrome/chrome").is_file():

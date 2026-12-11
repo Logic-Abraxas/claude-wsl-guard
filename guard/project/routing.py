@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import ssl
+import sys
 import threading
 import time
 from pathlib import Path
@@ -25,6 +26,9 @@ _V2RAYN_CACHE = (0.0, None)
 _V2RAYN_DIR = None
 _V2RAYN_LOCK = threading.Lock()
 _DNS_LOCK = threading.Lock()
+_SSL_CTX = ssl.create_default_context()
+_DOH_CONN = None
+_DOH_CONN_KEY = None
 _DOH_ENDPOINTS = (
     ("cloudflare-dns.com", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
     ("1.0.0.1", "cloudflare-dns.com", "/dns-query?name={host}&type=A"),
@@ -103,10 +107,23 @@ def _win_sys_proxy():
     return _parse_local_proxy(server)
 
 
+def _close_doh_conn():
+    global _DOH_CONN, _DOH_CONN_KEY
+    conn = _DOH_CONN
+    _DOH_CONN = None
+    _DOH_CONN_KEY = None
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def invalidate_proxy():
     global _PROXY_CACHE, _V2RAYN_CACHE
     _PROXY_CACHE = (0.0, None)
     _V2RAYN_CACHE = (0.0, None)
+    _close_doh_conn()
 
 
 def _find_v2rayn_dir():
@@ -300,7 +317,7 @@ def tunnel(ip, host, path, timeout=6):
     try:
         conn.set_tunnel(ip, 443)
         conn.connect()
-        conn.sock = ssl.create_default_context().wrap_socket(conn.sock, server_hostname=host)
+        conn.sock = _SSL_CTX.wrap_socket(conn.sock, server_hostname=host)
         conn.request("GET", path, headers={"Host":host,"Accept":("application/dns-json" if ("/dns-query?" in path or "/resolve?" in path) else "*/*")})
         r=conn.getresponse()
         if r.status != 200:
@@ -314,6 +331,56 @@ def tunnel(ip, host, path, timeout=6):
         raise
     finally:
         conn.close()
+
+
+def _doh_json(connect_target, sni_host, path, timeout=6):
+    global _DOH_CONN, _DOH_CONN_KEY
+    proxy = active_proxy()
+    key = (proxy, connect_target, sni_host)
+    for attempt in range(2):
+        if _DOH_CONN is None or _DOH_CONN_KEY != key:
+            _close_doh_conn()
+            conn = http.client.HTTPConnection(*proxy, timeout=timeout)
+            try:
+                conn.set_tunnel(connect_target, 443)
+                conn.connect()
+                conn.sock = _SSL_CTX.wrap_socket(conn.sock, server_hostname=sni_host)
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if isinstance(sys.exc_info()[1], OSError):
+                    invalidate_proxy()
+                raise
+            _DOH_CONN = conn
+            _DOH_CONN_KEY = key
+        try:
+            _DOH_CONN.request(
+                "GET",
+                path,
+                headers={
+                    "Host": sni_host,
+                    "Accept": "application/dns-json",
+                    "Connection": "keep-alive",
+                },
+            )
+            r = _DOH_CONN.getresponse()
+            if r.status != 200:
+                _close_doh_conn()
+                raise ValueError("upstream HTTP status")
+            data = r.read(65537)
+            if len(data) > 65536:
+                _close_doh_conn()
+                raise ValueError("oversize reply")
+            if r.will_close:
+                _close_doh_conn()
+            return json.loads(data)
+        except (OSError, http.client.HTTPException):
+            _close_doh_conn()
+            if attempt == 1:
+                invalidate_proxy()
+                raise
 
 def local_networks():
     # Include addresses on locally connected networks even if they use
@@ -355,7 +422,7 @@ def destination(name):
         answer = None
         for connect_target, sni_host, path_tmpl in endpoints:
             try:
-                answer = json.loads(tunnel(connect_target, sni_host, path_tmpl.format(host=quote(host))))
+                answer = _doh_json(connect_target, sni_host, path_tmpl.format(host=quote(host)))
                 _LAST_DOH = (connect_target, sni_host, path_tmpl)
                 break
             except (OSError, ValueError, http.client.HTTPException) as exc:
@@ -373,3 +440,11 @@ def destination(name):
             _CACHE.clear()
         _CACHE[host]=(time.monotonic()+min(300,max(60,min(int(r["TTL"]) for r in records))),str(ips[0]))
         return str(ips[0])
+
+
+def prefetch_dns(hosts):
+    for h in hosts:
+        try:
+            destination(h.encode("ascii") if isinstance(h, str) else h)
+        except Exception:
+            pass

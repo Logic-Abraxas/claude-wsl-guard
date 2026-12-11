@@ -10,17 +10,25 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 import browser
-from routing import destination,tunnel,proxy_label
+from routing import destination,tunnel,proxy_label,prefetch_dns,v2rayn_state
 
 def geo(api):
+    import threading
+    threading.Thread(target=lambda: v2rayn_state(refresh=True), daemon=True).start()
     try:
         ref_source=proxy_label()+" 参考出口"
     except Exception:
         ref_source="代理参考出口"
-    domains=[(urlsplit(api).hostname or "api.anthropic.com","API 域名"),("www.cloudflare.com",ref_source)]
+    api_host = urlsplit(api).hostname or "api.anthropic.com"
+    domains=[(api_host,"API 域名"),("www.cloudflare.com",ref_source)]
+    prefetched = False
     for host,source in domains:
         try:
-            trace=tunnel(destination(host.encode()),host,"/cdn-cgi/trace").decode()
+            ip_dst = destination(host.encode())
+            if not prefetched:
+                prefetched = True
+                threading.Thread(target=prefetch_dns, args=(("ipwho.is", "www.cloudflare.com"),), daemon=True).start()
+            trace=tunnel(ip_dst,host,"/cdn-cgi/trace").decode()
             fields=dict(s.split("=",1) for s in trace.splitlines() if "=" in s)
             ip=ipaddress.IPv4Address(fields["ip"])
             if not ip.is_global:

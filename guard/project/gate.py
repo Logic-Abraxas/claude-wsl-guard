@@ -22,6 +22,7 @@ NAMES = (
 PORT = 18411
 IDLE_REFRESH_SEC = 300
 FULL_TTL_SEC = 600
+FAIL_RETRY_SEC = 15
 
 
 def compact_footer():
@@ -102,6 +103,17 @@ def format_report(items, meta):
         else:
             w_txt = "WebRTC 未取得读数"
         lines.append(f"UDP/WebRTC: {udp_txt} · {w_txt}")
+        extra = []
+        if "geo_perm" in meta:
+            extra.append(f"定位={meta['geo_perm']}")
+        if "cjk_fonts" in meta:
+            extra.append(f"CJK字体={len(meta['cjk_fonts'])}")
+        if "browser_languages" in meta:
+            extra.append(f"languages={','.join(meta['browser_languages'])}")
+        if "clock_skew_sec" in meta:
+            extra.append(f"时钟偏差={meta['clock_skew_sec']}s")
+        if extra:
+            lines.append("浏览器/时钟: " + " · ".join(extra))
     for i, (name, why) in enumerate(zip(NAMES, items), 1):
         tag = "PASS" if not why else f"FAIL: {why}"
         lines.append(f"  {i:2d}. {name}: [{tag}]")
@@ -130,7 +142,7 @@ class Monitor:
             preexec_fn=self.restrict,
         )
         try:
-            output, _ = await asyncio.wait_for(p.communicate(), 28)
+            output, _ = await asyncio.wait_for(p.communicate(), 32)
             payload = json.loads(output)
             if isinstance(payload, dict):
                 values = payload.get("items")
@@ -174,7 +186,7 @@ class Monitor:
                 self.full_trace = meta.get("trace")
                 self.full_browser_meta = {
                     k: meta[k]
-                    for k in ("webrtc_srflx", "webrtc_non_loopback", "webrtc_candidates")
+                    for k in ("webrtc_srflx", "webrtc_non_loopback", "webrtc_candidates", "browser_languages", "geo_perm", "cjk_fonts")
                     if k in meta
                 }
             elif any(values):
@@ -191,7 +203,8 @@ class Monitor:
             elif action == b"submit\n":
                 items = await self.check(fast=True)
             elif action in (b"status\n", b"footer\n"):
-                if time.monotonic() - self.checked >= IDLE_REFRESH_SEC and not self.lock.locked() and (self.refresh is None or self.refresh.done()):
+                retry_sec = FAIL_RETRY_SEC if any(self.items) else IDLE_REFRESH_SEC
+                if time.monotonic() - self.checked >= retry_sec and not self.lock.locked() and (self.refresh is None or self.refresh.done()):
                     self.refresh = asyncio.create_task(self.check(fast=True))
                 items = self.items
             else:
@@ -201,5 +214,7 @@ class Monitor:
                 reply["compact"] = compact_footer()
             w.write(json.dumps(reply).encode() + b"\n")
             await w.drain()
+        except (OSError, asyncio.TimeoutError):
+            pass
         finally:
             w.close()
