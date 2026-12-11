@@ -238,16 +238,23 @@ async def main():
             raise SystemExit("Unsafe session home path")
         if not info:
             hostgate.seed(private_home)
-            # Keep sandbox ~/.local/bin/claude linked to /opt/claude/claude (0 bytes)
-            # so Claude's native-install diagnostics stay clean without 500MB duplicate downloads.
+            # Keep sandbox ~/.local/bin/claude -> ~/.local/share/claude/versions/current -> /opt/claude/claude (0 bytes)
+            # so Claude's native-install diagnostics report "No installation issues found." without 500MB duplicate downloads.
             sb_bin = private_home / ".local/bin"
+            sb_ver = private_home / ".local/share/claude/versions"
             sb_bin.mkdir(mode=0o700, parents=True, exist_ok=True)
+            sb_ver.mkdir(mode=0o700, parents=True, exist_ok=True)
+            sb_cur = sb_ver / "current"
+            if not sb_cur.is_symlink() or os.readlink(sb_cur) != "/opt/claude/claude":
+                if sb_cur.exists() or sb_cur.is_symlink():
+                    sb_cur.unlink()
+                sb_cur.symlink_to("/opt/claude/claude")
             sb_claude = sb_bin / "claude"
-            if not sb_claude.exists() and not sb_claude.is_symlink():
-                sb_claude.symlink_to("/opt/claude/claude")
-            elif sb_claude.is_symlink() and os.readlink(sb_claude) != "/opt/claude/claude" and not sb_claude.exists():
-                sb_claude.unlink()
-                sb_claude.symlink_to("/opt/claude/claude")
+            target_link = str(HOME / ".local/share/claude/versions/current")
+            if not sb_claude.is_symlink() or os.readlink(sb_claude) != target_link:
+                if sb_claude.exists() or sb_claude.is_symlink():
+                    sb_claude.unlink()
+                sb_claude.symlink_to(target_link)
         sock=temp+"/bridge"
         server=await asyncio.start_unix_server(partial(bridge,host_side=True,snapshot=hostgate.snapshot),sock)
         async with server:
