@@ -190,8 +190,9 @@ def args(sock, private_home, cmd, region):
         else:
             # Keep /workspace as an alias for paths recorded in older sessions.
             opt.extend(["--bind",str(cwd),str(cwd),"--bind",str(cwd),"/workspace"])
-    env = dict(HOME="/home/ubuntu",USER="ubuntu",LOGNAME="ubuntu",PATH="/opt/claude:/usr/bin:/bin",
+    env = dict(HOME="/home/ubuntu",USER="ubuntu",LOGNAME="ubuntu",PATH="/opt/claude:/usr/bin:/bin:/home/ubuntu/.local/bin",
                TMPDIR="/tmp",SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt",
+               DISABLE_AUTOUPDATER="1",
                LANG=os.environ.get("LANG","C.UTF-8"),TERM=os.environ.get("TERM","xterm-256color"))
     if region:
         system,browser_cfg,locales=region
@@ -206,7 +207,7 @@ def args(sock, private_home, cmd, region):
     settings = HOME/".claude/settings.json"
     local = json.loads(settings.read_text()).get("env",{}) if settings.is_file() else {}
     for k,v in {**local, **os.environ}.items():
-        if isinstance(v,str) and (k.startswith("ANTHROPIC_") or k in {"API_TIMEOUT_MS","DISABLE_TELEMETRY","DISABLE_ERROR_REPORTING","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR","COLORTERM"}):
+        if isinstance(v,str) and (k.startswith("ANTHROPIC_") or k in {"API_TIMEOUT_MS","DISABLE_TELEMETRY","DISABLE_ERROR_REPORTING","DISABLE_AUTOUPDATER","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR","COLORTERM"}):
             env[k]=v
     for k in ("https_proxy","http_proxy","HTTPS_PROXY","HTTP_PROXY"):
         env[k]="http://127.0.0.1:6960"
@@ -237,6 +238,16 @@ async def main():
             raise SystemExit("Unsafe session home path")
         if not info:
             hostgate.seed(private_home)
+            # Keep sandbox ~/.local/bin/claude linked to /opt/claude/claude (0 bytes)
+            # so Claude's native-install diagnostics stay clean without 500MB duplicate downloads.
+            sb_bin = private_home / ".local/bin"
+            sb_bin.mkdir(mode=0o700, parents=True, exist_ok=True)
+            sb_claude = sb_bin / "claude"
+            if not sb_claude.exists() and not sb_claude.is_symlink():
+                sb_claude.symlink_to("/opt/claude/claude")
+            elif sb_claude.is_symlink() and os.readlink(sb_claude) != "/opt/claude/claude" and not sb_claude.exists():
+                sb_claude.unlink()
+                sb_claude.symlink_to("/opt/claude/claude")
         sock=temp+"/bridge"
         server=await asyncio.start_unix_server(partial(bridge,host_side=True,snapshot=hostgate.snapshot),sock)
         async with server:

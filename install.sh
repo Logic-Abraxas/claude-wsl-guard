@@ -244,7 +244,7 @@ if (user, uid, gid, home, claude_bin) != ("ubuntu", "1000", "1000", "/home/ubunt
         ('_DEFAULT_CLI = "/home/ubuntu/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"', f'_DEFAULT_CLI = {claude_bin!r}'),
         ('"--uid","1000","--gid","1000"', f'"--uid",{uid!r},"--gid",{gid!r}'),
         ('"--bind",str(private_home),"/home/ubuntu"', f'"--bind",str(private_home),{home!r}'),
-        ('HOME="/home/ubuntu",USER="ubuntu",LOGNAME="ubuntu"', f'HOME={home!r},USER={user!r},LOGNAME={user!r}'),
+        ('HOME="/home/ubuntu",USER="ubuntu",LOGNAME="ubuntu",PATH="/opt/claude:/usr/bin:/bin:/home/ubuntu/.local/bin"', f'HOME={home!r},USER={user!r},LOGNAME={user!r},PATH="/opt/claude:/usr/bin:/bin:{home}/.local/bin"'),
     ])
     patch("project/measure.py", [("/run/user/1000/bus", f"/run/user/{uid}/bus")])
     (base / "project/passwd").write_text(
